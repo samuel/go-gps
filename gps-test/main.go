@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/signal"
 
-	"github.com/samuel/go-gps/gps"
+	"samuelks.com/gps/gps"
 )
 
 func main() {

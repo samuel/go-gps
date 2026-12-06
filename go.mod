@@ -1,10 +1,14 @@
-module github.com/samuel/go-gps
+module samuelks.com/gps
 
-go 1.26.2
+go 1.27.4
 
 require (
 	github.com/adrianmo/go-nmea v1.11.0
-	github.com/jacobsa/go-serial v0.0.0-20180131005756-15cf729a72d4
+	samuelks.com/serial v0.0.0-20261206175715-5d450c9afa60
 )
 
-require golang.org/x/sys v0.50.0 // indirect
+require (
+	github.com/ebitengine/purego v0.11.3 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	samuelks.com/iokit v0.0.0-20261204164546-35327e6f0e90 // indirect
+)

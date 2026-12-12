@@ -16,6 +16,7 @@ go get samuelks.com/gps
 | `samuelks.com/gps/gpsd` | gpsd JSON client |
 | `samuelks.com/gps/serial` | Open serial ports, list likely GNSS ports, detect the baud rate |
 | `samuelks.com/gps/stream` | Split a byte stream into NMEA, UBX and RTCM3 frames; encode frames |
+| `samuelks.com/gps/ubx` | u-blox binary protocol messages, encode and decode, no I/O |
 
 Both `nmea.Receiver` and `gpsd.Client` implement `gps.Source`, so code written against the
 interface works with either.
@@ -89,6 +90,24 @@ valid checksum.
 valid frame are skipped one at a time and counted, so a corrupt frame never hides the next one.
 `stream.AppendNMEA`, `AppendUBX` and `AppendRTCM3` build frames, and `stream.Writer` sends whole
 frames from concurrent goroutines without interleaving.
+
+## u-blox (UBX)
+
+The `ubx` package encodes and decodes u-blox binary messages: `Decode` turns a verified payload
+into a typed message (unknown ones become `Raw`), `Append` builds a frame, and `Poll` builds the
+query for a message's current value. Where the protocol varies across receiver generations, both
+forms encode and decode — CFG-MSG is 3 bytes on generation 6 and 8 bytes on generation 8 and
+later, CFG-CFG comes in 12- and 13-byte forms, NAV-PVT in 84- and 92-byte forms. The generation
+9/10 configuration key database (`CfgValset` and friends) covers the port, rate, signal and
+message-rate keys, including `KeyMsgOut` for the per-port output rate of a message.
+
+```go
+// Ask a receiver for its firmware and hardware versions.
+msg, err := ubx.Decode(cls, id, payload)
+if ver, ok := msg.(*ubx.MonVer); ok {
+	fmt.Println(ver.SW, ver.HW, ver.Extensions)
+}
+```
 
 ## gpsd
 

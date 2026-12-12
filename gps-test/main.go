@@ -1,9 +1,10 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"os/signal"
 
@@ -12,25 +13,39 @@ import (
 
 func main() {
 	flagDevice := flag.String("d", "/dev/ttyUSB0", "Path to serial device")
+	flagBaud := flag.Int("b", gps.DefaultBaudRate, "Baud rate")
+	flagDebug := flag.Bool("debug", false, "Enable debug logging")
 	flag.Parse()
-	d, err := gps.OpenSerial(*flagDevice)
-	if err != nil {
-		log.Fatal(err)
+
+	if *flagDebug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
 	}
 
-	gd := gps.New(d)
-	//nolint:errcheck
-	defer gd.Stop()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 
-	stopCh := make(chan os.Signal, 1)
-	signal.Notify(stopCh, os.Interrupt)
+	port, err := gps.OpenSerial(*flagDevice, *flagBaud)
+	if err != nil {
+		slog.Error("Failed to open serial port", slog.String("device", *flagDevice), slog.Any("error", err))
+		os.Exit(1)
+	}
+
+	gd := gps.New(port)
+	//nolint:errcheck // Exiting; nothing useful to do with a close error.
+	defer gd.Close()
 
 	gpsCh := gd.Chan()
 	for {
 		select {
-		case s := <-gpsCh:
+		case s, ok := <-gpsCh:
+			if !ok {
+				if err := gd.Err(); err != nil {
+					slog.Error("GPS read failed", slog.Any("error", err))
+				}
+				return
+			}
 			fmt.Print(gps.SentenceToString(s))
-		case <-stopCh:
+		case <-ctx.Done():
 			return
 		}
 	}

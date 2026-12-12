@@ -1,16 +1,16 @@
-//go:build linux || darwin
-
 package gps
 
 import (
-	"io"
-
 	"samuelks.com/serial"
 )
 
-func OpenSerial(device string) (io.ReadWriteCloser, error) {
+// DefaultBaudRate is the NMEA 0183 standard line speed.
+const DefaultBaudRate = 9600
+
+// OpenSerial opens a serial port at the given baud rate, 8N1.
+func OpenSerial(device string, baudRate int) (*serial.Port, error) {
 	return serial.Open(device, serial.Mode{
-		BaudRate: 9600,
+		BaudRate: baudRate,
 		DataBits: 8,
 	})
 }

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -12,47 +12,76 @@ import (
 	nmea "github.com/adrianmo/go-nmea"
 )
 
+const knotsToMPS = 1852.0 / 3600.0
+
+// Device reads NMEA sentences from a GPS receiver and tracks the latest position.
 type Device struct {
-	cn io.ReadWriteCloser
-	br *bufio.Reader
-	ch chan nmea.Sentence
+	cn        io.ReadWriteCloser
+	br        *bufio.Reader
+	ch        chan nmea.Sentence
+	closeOnce sync.Once
+	closeErr  error
 
-	mu    sync.Mutex
-	state State
+	mu      sync.Mutex
+	state   State
+	err     error
+	closing bool
 }
 
+// State is the latest valid position reported by the receiver.
 type State struct {
+	// UpdateTime is the local time the state was last updated.
 	UpdateTime time.Time
-	Latitude   float64
-	Longitude  float64
-	Altitude   float64
-	Speed      float64
-	Course     float64
+	// Time is the UTC time reported by the receiver in the last RMC sentence.
+	Time      time.Time
+	Latitude  float64 // degrees
+	Longitude float64 // degrees
+	Altitude  float64 // meters above mean sea level
+	Speed     float64 // meters per second over ground
+	Course    float64 // degrees true
 }
 
+// New starts reading NMEA sentences from cn. The Device owns cn and closes it when reading stops.
 func New(cn io.ReadWriteCloser) *Device {
-	br := bufio.NewReader(cn)
 	d := &Device{
 		cn: cn,
-		br: br,
+		br: bufio.NewReader(cn),
 		ch: make(chan nmea.Sentence, 8),
 	}
 	go d.readLoop()
 	return d
 }
 
-func (d *Device) Stop() error {
-	if err := d.cn.Close(); err != nil {
-		return err
-	}
-	close(d.ch)
-	return nil
+// Close closes the underlying connection. The channel returned by Chan is closed once the read
+// loop exits.
+func (d *Device) Close() error {
+	d.mu.Lock()
+	d.closing = true
+	d.mu.Unlock()
+	return d.closeConn()
 }
 
+func (d *Device) closeConn() error {
+	d.closeOnce.Do(func() {
+		d.closeErr = d.cn.Close()
+	})
+	return d.closeErr
+}
+
+// Chan returns the parsed sentences. When the buffer is full the oldest sentence is dropped. The
+// channel is closed when reading stops, after which Err reports why.
 func (d *Device) Chan() <-chan nmea.Sentence {
 	return d.ch
 }
 
+// Err returns the error that stopped reading, or nil if reading is ongoing or was stopped by Close.
+func (d *Device) Err() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.err
+}
+
+// State returns the latest valid position.
 func (d *Device) State() State {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -60,60 +89,84 @@ func (d *Device) State() State {
 }
 
 func (d *Device) readLoop() {
-	//nolint:errcheck
-	defer d.cn.Close()
+	defer close(d.ch)
 	for {
 		line, err := d.br.ReadString('\n')
 		if err != nil {
-			log.Printf("Read failed: %s", err)
+			d.mu.Lock()
+			if !d.closing {
+				d.err = err
+			}
+			d.mu.Unlock()
+			if err := d.closeConn(); err != nil {
+				slog.Debug("Failed to close GPS connection", slog.Any("error", err))
+			}
 			return
 		}
 		line = strings.TrimSpace(line)
-		s, err := nmea.Parse(line)
-		if err != nil {
-			log.Printf("Failed to parse %q: %s", line, err)
+		if line == "" {
 			continue
 		}
+		s, err := nmea.Parse(line)
+		if err != nil {
+			slog.Debug("Failed to parse NMEA sentence", slog.String("line", line), slog.Any("error", err))
+			continue
+		}
+		d.update(s)
+		d.send(s)
+	}
+}
+
+// send delivers s, dropping the oldest buffered sentence if the channel is full. It never blocks.
+func (d *Device) send(s nmea.Sentence) {
+	for {
 		select {
 		case d.ch <- s:
+			return
 		default:
-			// If the channel is full then remove the oldest item first. The insert then
-			// should succeed since there should be no other writes.
-			<-d.ch
-			d.ch <- s
-			switch s.DataType() {
-			case nmea.TypeGGA: // Global positioning system (GPS) fix data
-				m := s.(nmea.GGA)
-				d.mu.Lock()
-				d.state.UpdateTime = time.Now()
-				d.state.Latitude = m.Latitude
-				d.state.Longitude = m.Longitude
-				d.state.Altitude = m.Altitude
-				d.mu.Unlock()
-			case nmea.TypeGLL:
-				m := s.(nmea.GLL)
-				d.mu.Lock()
-				d.state.UpdateTime = time.Now()
-				d.state.Latitude = m.Latitude
-				d.state.Longitude = m.Longitude
-				d.mu.Unlock()
-			case nmea.TypeGSA: // GNSS DOP and active satellites
-			case nmea.TypeGSV: // GNSS satellites in view
-			case nmea.TypeRMC: // Recommended minimum specific GNSS data
-				m := s.(nmea.RMC)
-				d.mu.Lock()
-				d.state.UpdateTime = time.Now()
-				d.state.Latitude = m.Latitude
-				d.state.Longitude = m.Longitude
-				d.state.Speed = m.Speed
-				d.state.Course = m.Course
-				d.mu.Unlock()
-			case nmea.TypeTXT:
-			case nmea.TypeVTG: // VTG represents track & speed data.
-			default:
-				// fmt.Printf("%+#v\n", s)
-			}
 		}
+		select {
+		case <-d.ch:
+		default:
+		}
+	}
+}
+
+func (d *Device) update(s nmea.Sentence) {
+	switch m := s.(type) {
+	case nmea.GGA: // Global positioning system (GPS) fix data
+		if m.FixQuality == nmea.Invalid {
+			return
+		}
+		d.mu.Lock()
+		d.state.UpdateTime = time.Now()
+		d.state.Latitude = m.Latitude
+		d.state.Longitude = m.Longitude
+		d.state.Altitude = m.Altitude
+		d.mu.Unlock()
+	case nmea.GLL:
+		if m.Validity != nmea.ValidGLL {
+			return
+		}
+		d.mu.Lock()
+		d.state.UpdateTime = time.Now()
+		d.state.Latitude = m.Latitude
+		d.state.Longitude = m.Longitude
+		d.mu.Unlock()
+	case nmea.RMC: // Recommended minimum specific GNSS data
+		if m.Validity != nmea.ValidRMC {
+			return
+		}
+		d.mu.Lock()
+		d.state.UpdateTime = time.Now()
+		if t := nmea.DateTime(0, m.Date, m.Time); !t.IsZero() {
+			d.state.Time = t
+		}
+		d.state.Latitude = m.Latitude
+		d.state.Longitude = m.Longitude
+		d.state.Speed = m.Speed * knotsToMPS
+		d.state.Course = m.Course
+		d.mu.Unlock()
 	}
 }
 

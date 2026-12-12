@@ -40,8 +40,30 @@ func (n *navState) add(m ubx.Message, now time.Time) []gps.Event {
 			t = n.pvtTime
 		}
 		return []gps.Event{gps.SkyEvent{Sky: satSky(m, t)}}
+	case *ubx.TimTp:
+		if mark, ok := pulseMark(m); ok {
+			return []gps.Event{gps.TimeEvent{Mark: mark}}
+		}
 	}
 	return nil
+}
+
+// gpsEpoch is the start of GPS week 0. TIM-TP weeks on the UTC time base count from it too.
+var gpsEpoch = time.Date(1980, 1, 6, 0, 0, 0, 0, time.UTC)
+
+// pulseMark converts a TIM-TP on the UTC time base; a GNSS time base would need the leap
+// seconds, so it stays a raw message.
+func pulseMark(m *ubx.TimTp) (gps.TimeMark, bool) {
+	if m.Flags&ubx.TimTpTimeBaseUTC == 0 || m.Flags&ubx.TimTpUTCAvailable == 0 {
+		return gps.TimeMark{}, false
+	}
+	sub := time.Duration(uint64(m.TowSubMS) * uint64(time.Millisecond) >> 32)
+	rt := gpsEpoch.Add(time.Duration(m.Week)*7*24*time.Hour + time.Duration(m.TowMS)*time.Millisecond + sub)
+	mark := gps.TimeMark{Kind: gps.TimePulse, Real: rt}
+	if m.Flags&ubx.TimTpQErrInvalid == 0 {
+		mark.QErr = time.Duration(m.QErr) * time.Nanosecond / 1000 // picoseconds
+	}
+	return mark, true
 }
 
 func interval(last, now time.Time) time.Duration {

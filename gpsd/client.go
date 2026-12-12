@@ -18,6 +18,7 @@ import (
 	gonmea "github.com/adrianmo/go-nmea"
 	"samuelks.com/gps"
 	"samuelks.com/gps/internal/queue"
+	"samuelks.com/gps/nmea"
 )
 
 const DefaultAddr = "localhost:2947"
@@ -41,7 +42,7 @@ type options struct {
 	reconnect  bool
 	minDelay   time.Duration
 	maxDelay   time.Duration
-	dialer     net.Dialer
+	dial       func(ctx context.Context, network, addr string) (net.Conn, error)
 	nmeaParser gonmea.SentenceParser
 }
 
@@ -90,6 +91,12 @@ func WithRawData(level int) Option {
 // WithPPS asks gpsd for PPS and TOFF reports.
 func WithPPS() Option {
 	return func(o *options) { o.watch.PPS = true }
+}
+
+// WithDialer replaces the TCP dialer, for example to record a session with record.WrapConn or
+// play one back from a record.Player.
+func WithDialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) Option {
+	return func(o *options) { o.dial = dial }
 }
 
 // WithReconnect redials when the connection is lost, waiting minDelay after the first failure and
@@ -144,7 +151,8 @@ var _ gps.Source = (*Client)(nil)
 // Dial connects to gpsd at addr, reads its VERSION banner, and starts watching. ctx bounds the
 // connection handshake only.
 func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
-	o := options{logger: slog.Default(), buffer: defaultBuffer}
+	var d net.Dialer
+	o := options{logger: slog.Default(), buffer: defaultBuffer, dial: d.DialContext, nmeaParser: nmea.NewParser()}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -170,7 +178,7 @@ func Dial(ctx context.Context, addr string, opts ...Option) (*Client, error) {
 
 // connect dials gpsd, reads the VERSION banner, and sends the WATCH command.
 func (c *Client) connect(ctx context.Context) (net.Conn, *bufio.Scanner, error) {
-	conn, err := c.opts.dialer.DialContext(ctx, "tcp", c.addr)
+	conn, err := c.opts.dial(ctx, "tcp", c.addr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -495,9 +503,17 @@ func (c *Client) handleLine(line []byte) {
 	case "IMU":
 		msg, err = decode[IMU](line)
 	case "TOFF":
-		msg, err = decode[Toff](line)
+		var m *Toff
+		if m, err = decode[Toff](line); err == nil {
+			c.handleTime(m, toffMark(m))
+			return
+		}
 	case "PPS":
-		msg, err = decode[PPS](line)
+		var m *PPS
+		if m, err = decode[PPS](line); err == nil {
+			c.handleTime(m, ppsMark(m))
+			return
+		}
 	case "OSC":
 		msg, err = decode[Osc](line)
 	case "POLL":
@@ -532,6 +548,16 @@ func (c *Client) handleTPV(m *TPV) {
 		c.q.Push(gps.RawEvent{Message: m})
 	}
 	c.q.Push(gps.FixEvent{Fix: f})
+}
+
+func (c *Client) handleTime(m any, mark gps.TimeMark) {
+	c.mu.Lock()
+	c.stats.Reports++
+	c.mu.Unlock()
+	if c.opts.rawEvents {
+		c.q.Push(gps.RawEvent{Message: m})
+	}
+	c.q.Push(gps.TimeEvent{Mark: mark})
 }
 
 func (c *Client) handleSky(m *Sky) {

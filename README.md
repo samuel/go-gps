@@ -18,6 +18,9 @@ go get samuelks.com/gps
 | `samuelks.com/gps/stream` | Split a byte stream into NMEA, UBX and RTCM3 frames; encode frames |
 | `samuelks.com/gps/ubx` | u-blox binary protocol messages, encode and decode, no I/O |
 | `samuelks.com/gps/ublox` | u-blox receiver: fixes from UBX or NMEA, requests, configuration |
+| `samuelks.com/gps/mtk` | MediaTek PMTK commands: fix rate, sentence selection, baud, restarts |
+| `samuelks.com/gps/ntrip` | NTRIP client: RTCM3 corrections from a caster to an RTK receiver |
+| `samuelks.com/gps/record` | Record a serial or gpsd session to a file and replay it as a connection |
 
 `nmea.Receiver`, `ublox.Receiver` and `gpsd.Client` implement `gps.Source`, so code written
 against the interface works with any of them.
@@ -42,6 +45,7 @@ for {
 	switch e := ev.(type) {
 	case gps.FixEvent: // one per epoch, including epochs without a fix
 	case gps.SkyEvent: // satellites in view
+	case gps.TimeEvent: // PPS or time offset from gpsd, TIM-TP from u-blox
 	case gps.RawEvent: // protocol message: a go-nmea Sentence or a gpsd report
 	}
 }
@@ -72,6 +76,23 @@ every parsed sentence and every binary frame (`stream.Frame`).
 
 If the connection is writable (a serial port is), `Send` writes a command sentence such as
 `r.Send(ctx, "PMTK220,1000")`, and `WriteFrame` writes any encoded frame, while reading continues.
+`Request` sends a sentence and waits for the first line a match function accepts.
+
+`nmea.NewParser` is the go-nmea parser used throughout, extended with GST and the u-blox
+proprietary `$PUBX,00` (position), `03` (satellites) and `04` (time) sentences; `PUBXRates` and
+`PUBXPort` build the `$PUBX,40` and `$PUBX,41` commands.
+
+### MediaTek receivers
+
+`mtk.New(r)` sends PMTK commands through an `nmea.Receiver` and turns the `$PMTK001`
+acknowledgement into an error: `SetRate`, `SetOutput` (sentence selection), `SetSBAS`, `SetGNSS`,
+`Standby`, `Firmware`, and the unacknowledged `SetBaud` and `Restart`.
+
+### NMEA output
+
+`nmea.Writer` writes `FixEvent`s and `SkyEvent`s as RMC, GGA, VTG, GSA, ZDA and GSV, so any source
+can feed software that reads NMEA. `gpsmon -serve :10110` serves its source this way over TCP, for
+example to gpsd (`gpsd tcp://host:10110`).
 
 ### Finding the port and baud rate
 
@@ -144,6 +165,11 @@ to the working configuration; `Save`, `Load` and `ResetToDefaults` manage the st
 NMEA output on a receiver another program left silent (not saved), and `ApplyLowPowerPreset` sets
 up a battery-powered tracker (saved).
 
+The `ubx` package also covers dead reckoning (HNR-PVT, HNR-ATT, CFG-HNR, ESF-INS, ESF-STATUS,
+ESF-MEAS), RTK moving base (NAV-RELPOSNED in both forms) and timing (TIM-TP). `ublox.Receiver`
+turns a TIM-TP on the UTC time base into a `TimeEvent` announcing the next pulse, and `WriteFrame`
+passes RTCM3 corrections to the receiver.
+
 ### Hardware tests
 
 Run these on each rig after changing `ublox` or `ubx`; build with
@@ -173,16 +199,40 @@ if err != nil {
 defer c.Close()
 ```
 
-TPV and SKY reports become `FixEvent` and `SkyEvent`; other reports (DEVICE, PPS, ...) arrive as
-`RawEvent`. Options select a device (`WithDevice`) and ask gpsd for NMEA (`WithNMEA`), raw data
+TPV and SKY reports become `FixEvent` and `SkyEvent`, PPS and TOFF reports `TimeEvent`; other
+reports (DEVICE, ATT, ...) arrive as `RawEvent`. Options select a device (`WithDevice`) and ask gpsd for NMEA (`WithNMEA`), raw data
 (`WithRawData`) or PPS reports (`WithPPS`). `Poll` and `Devices` send a request and wait for the
 reply.
+
+## NTRIP corrections
+
+```go
+caster, err := ntrip.Parse("ntrip://user:pass@caster.example:2101/MOUNT")
+...
+s, err := caster.Connect(ctx, "", "") // or a GGA sentence for casters that need the position
+...
+err = s.Forward(ctx, r, r.Fix, 10*time.Second) // r is an nmea or ublox Receiver
+```
+
+The client speaks NTRIP 2.0 (HTTP/1.1, chunked) by default and 1.0 (`ICY 200 OK`) with
+`Caster.Version = 1`, over TCP or TLS (`https://`). `Mounts` reads the sourcetable. `Forward`
+copies each RTCM3 frame to the receiver and sends the receiver's position back as GGA.
+
+## Record and replay
+
+`record.WrapPort` and `record.WrapConn` record everything read from and written to a serial port or
+gpsd connection, with timestamps. `record.Open` replays a capture as a connection (`record.Player`,
+paced by `WithSpeed`), so the same receivers and clients run offline. Captures in `testdata/` are
+regression tests for the uConsole serial stream and its gpsd sessions.
 
 ## Tools
 
 - `go run ./cmd/gpsmon -serial /dev/ttyUSB0 -baud 9600` or `-gpsd localhost:2947` prints fixes
   and satellite summaries; `-raw` also prints protocol messages, `-baud 0` detects the rate,
   `-ublox` reads the serial receiver through `ublox.Receiver`, and `-list` lists serial ports.
+  `-record FILE` captures the session, `-replay FILE` plays one back (`-speed` scales the pacing),
+  `-serve ADDR` serves the events as NMEA over TCP, and `-ntrip URL` forwards corrections from an
+  NTRIP caster to the serial receiver.
 - `go run ./cmd/ubxtool -serial /dev/ttyACM0 COMMAND` inspects and configures u-blox receivers:
   `dump` (observed output, port settings, message rates — the thing to run on a silent receiver),
   `info`, `get`, `set`, `preset lowpower|nmea`, `save`, `load`, `defaults`, `reset hot|warm|cold`

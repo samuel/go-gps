@@ -204,6 +204,12 @@ func (r *Receiver) Write(ctx context.Context, msg ubx.Message) error {
 	return r.w.Write(ctx, frame)
 }
 
+// WriteFrame writes a complete frame, such as RTCM3 corrections from an NTRIP caster. Writes from
+// concurrent callers are not interleaved.
+func (r *Receiver) WriteFrame(ctx context.Context, frame []byte) error {
+	return r.w.Write(ctx, frame)
+}
+
 // Send sends a CFG message and waits for the receiver to acknowledge it. It returns ErrNAK if the
 // receiver rejects it and ErrTimeout if no acknowledgement arrives.
 func (r *Receiver) Send(ctx context.Context, msg ubx.Message) error {

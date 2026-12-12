@@ -440,15 +440,10 @@ type Assembler struct {
 
 // NewAssembler returns an Assembler with no epoch in progress.
 func NewAssembler() *Assembler {
-	return &Assembler{
-		parser: gonmea.SentenceParser{
-			CustomParsers: map[string]gonmea.ParserFunc{TypeGST: parseGST},
-		},
-		asm: newAssembler(),
-	}
+	return &Assembler{parser: NewParser(), asm: newAssembler()}
 }
 
-// Parse parses one sentence without its line terminator, including the GST type go-nmea lacks.
+// Parse parses one sentence without its line terminator with a NewParser parser.
 func (a *Assembler) Parse(line string) (gonmea.Sentence, error) {
 	return a.parser.Parse(line)
 }

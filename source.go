@@ -3,12 +3,14 @@ package gps
 import (
 	"context"
 	"errors"
+	"strconv"
+	"time"
 )
 
 // ErrClosed is returned by Source.Next after Close.
 var ErrClosed = errors.New("gps: source closed")
 
-// Event is something a Source reports: a FixEvent, SkyEvent, or RawEvent.
+// Event is something a Source reports: a FixEvent, SkyEvent, TimeEvent, or RawEvent.
 type Event interface {
 	event()
 }
@@ -29,9 +31,49 @@ type RawEvent struct {
 	Message any
 }
 
-func (FixEvent) event() {}
-func (SkyEvent) event() {}
-func (RawEvent) event() {}
+// TimeEvent carries a time measurement for disciplining a clock.
+type TimeEvent struct {
+	Mark TimeMark
+}
+
+// TimeKind says what a TimeMark measures.
+type TimeKind int
+
+const (
+	TimeUnknown TimeKind = iota
+	// TimePPS is a pulse-per-second edge: Clock is the system clock when the edge arrived.
+	TimePPS
+	// TimeOffset is the system clock when the first byte of an epoch's report arrived, a
+	// coarse measurement (gpsd TOFF).
+	TimeOffset
+	// TimePulse announces the time the receiver's next pulse will mark (u-blox TIM-TP). Clock
+	// is zero: the system sees the pulse only through a PPS input.
+	TimePulse
+)
+
+var timeKindNames = [...]string{"unknown", "PPS", "offset", "pulse"}
+
+func (k TimeKind) String() string {
+	if k < 0 || int(k) >= len(timeKindNames) {
+		return "TimeKind(" + strconv.Itoa(int(k)) + ")"
+	}
+	return timeKindNames[k]
+}
+
+// TimeMark pairs a true UTC time with the system clock.
+type TimeMark struct {
+	Kind      TimeKind
+	Device    string        // the device the measurement came from, when the source says
+	Real      time.Time     // UTC time of the event
+	Clock     time.Time     // system clock at the event; zero when unknown
+	Precision int           // log2 seconds as in NTP, such as -20 for about 1 µs; 0 unknown
+	QErr      time.Duration // pulse quantization error to correct Clock by; 0 unknown
+}
+
+func (FixEvent) event()  {}
+func (SkyEvent) event()  {}
+func (TimeEvent) event() {}
+func (RawEvent) event()  {}
 
 // Source is a stream of GPS events. Events are buffered; when the reader falls behind, the
 // oldest are dropped.

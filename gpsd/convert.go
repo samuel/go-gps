@@ -106,3 +106,21 @@ func prnToSatellite(prn int) (gps.GNSS, int) {
 	}
 	return gps.GNSSUnknown, prn
 }
+
+func (t timingFields) times() (rt, clock time.Time) {
+	return time.Unix(int64(t.RealSec), int64(t.RealNSec)).UTC(), time.Unix(int64(t.ClockSec), int64(t.ClockNSec))
+}
+
+func toffMark(m *Toff) gps.TimeMark {
+	rt, clock := m.times()
+	return gps.TimeMark{Kind: gps.TimeOffset, Device: m.Device, Real: rt, Clock: clock}
+}
+
+func ppsMark(m *PPS) gps.TimeMark {
+	rt, clock := m.times()
+	mark := gps.TimeMark{Kind: gps.TimePPS, Device: m.Device, Real: rt, Clock: clock, Precision: int(m.Precision)}
+	if m.QErr != nil {
+		mark.QErr = time.Duration(*m.QErr) * time.Nanosecond / 1000 // gpsd reports picoseconds
+	}
+	return mark
+}

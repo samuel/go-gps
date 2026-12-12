@@ -57,6 +57,14 @@ var (
 	_ Message = (*CfgValget)(nil)
 	_ Message = (*CfgValset)(nil)
 	_ Message = (*RxmPMReq)(nil)
+	_ Message = (*NavRelPosNED)(nil)
+	_ Message = (*TimTp)(nil)
+	_ Message = (*HnrPvt)(nil)
+	_ Message = (*HnrAtt)(nil)
+	_ Message = (*CfgHnr)(nil)
+	_ Message = (*EsfIns)(nil)
+	_ Message = (*EsfStatus)(nil)
+	_ Message = (*EsfMeas)(nil)
 )
 
 // Raw is a message without a typed form, or a hand-built payload. Payload
@@ -111,6 +119,8 @@ func message(cls, id byte) Message {
 			return &CfgCfg{}
 		case MsgCfgGnss:
 			return &CfgGnss{}
+		case MsgCfgHnr:
+			return &CfgHnr{}
 		case MsgCfgInf:
 			return &CfgInf{}
 		case MsgCfgItfm:
@@ -154,6 +164,28 @@ func message(cls, id byte) Message {
 			return &NavStatus{}
 		case MsgNavTimeUTC:
 			return &NavTimeUTC{}
+		case MsgNavRelPosNED:
+			return &NavRelPosNED{}
+		}
+	case ClassTIM:
+		if id == MsgTimTp {
+			return &TimTp{}
+		}
+	case ClassHNR:
+		switch id {
+		case MsgHnrPvt:
+			return &HnrPvt{}
+		case MsgHnrAtt:
+			return &HnrAtt{}
+		}
+	case ClassESF:
+		switch id {
+		case MsgEsfIns:
+			return &EsfIns{}
+		case MsgEsfStatus:
+			return &EsfStatus{}
+		case MsgEsfMeas:
+			return &EsfMeas{}
 		}
 	case ClassRXM:
 		if id == MsgRxmPMReq {
@@ -216,6 +248,7 @@ const (
 	MsgCfgNav5   byte = 0x24
 	MsgCfgItfm   byte = 0x39
 	MsgCfgGnss   byte = 0x3E
+	MsgCfgHnr    byte = 0x5C
 	MsgCfgValset byte = 0x8A
 	MsgCfgValget byte = 0x8B
 	MsgCfgValdel byte = 0x8C
@@ -229,19 +262,29 @@ const (
 
 	MsgMonVer byte = 0x04
 
-	MsgNavPosecef byte = 0x01
-	MsgNavPosllh  byte = 0x02
-	MsgNavStatus  byte = 0x03
-	MsgNavDop     byte = 0x04
-	MsgNavSol     byte = 0x06
-	MsgNavPvt     byte = 0x07
-	MsgNavVelecef byte = 0x11
-	MsgNavVelned  byte = 0x12
-	MsgNavTimeGPS byte = 0x20
-	MsgNavTimeUTC byte = 0x21
-	MsgNavClock   byte = 0x22
-	MsgNavSVInfo  byte = 0x30
-	MsgNavSat     byte = 0x35
+	MsgNavPosecef   byte = 0x01
+	MsgNavPosllh    byte = 0x02
+	MsgNavStatus    byte = 0x03
+	MsgNavDop       byte = 0x04
+	MsgNavSol       byte = 0x06
+	MsgNavPvt       byte = 0x07
+	MsgNavVelecef   byte = 0x11
+	MsgNavVelned    byte = 0x12
+	MsgNavTimeGPS   byte = 0x20
+	MsgNavTimeUTC   byte = 0x21
+	MsgNavClock     byte = 0x22
+	MsgNavSVInfo    byte = 0x30
+	MsgNavSat       byte = 0x35
+	MsgNavRelPosNED byte = 0x3C
+
+	MsgTimTp byte = 0x01
+
+	MsgEsfMeas   byte = 0x02
+	MsgEsfStatus byte = 0x10
+	MsgEsfIns    byte = 0x15
+
+	MsgHnrPvt byte = 0x00
+	MsgHnrAtt byte = 0x01
 
 	MsgRxmPMReq byte = 0x41
 

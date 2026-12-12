@@ -5,6 +5,7 @@ package nmea
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync"
@@ -15,10 +16,18 @@ import (
 	"samuelks.com/gps/stream"
 )
 
-// ErrReadOnly is returned by Send and WriteFrame when the connection cannot be written to.
-var ErrReadOnly = errors.New("nmea: connection is read-only")
+var (
+	// ErrReadOnly is returned by Send, WriteFrame, and Request when the connection cannot be
+	// written to.
+	ErrReadOnly = errors.New("nmea: connection is read-only")
+	// ErrTimeout is returned by Request when no reply arrives in time.
+	ErrTimeout = errors.New("nmea: no reply from receiver")
+)
 
-const defaultBuffer = 16
+const (
+	defaultBuffer  = 16
+	defaultTimeout = 2 * time.Second
+)
 
 // Option configures a Receiver.
 type Option func(*options)
@@ -27,6 +36,7 @@ type options struct {
 	logger    *slog.Logger
 	buffer    int
 	rawEvents bool
+	timeout   time.Duration
 }
 
 // WithLogger sets the logger. The default is slog.Default().
@@ -37,6 +47,11 @@ func WithLogger(l *slog.Logger) Option {
 // WithBuffer sets how many events are buffered before the oldest is dropped. The default is 16.
 func WithBuffer(n int) Option {
 	return func(o *options) { o.buffer = max(n, 1) }
+}
+
+// WithTimeout sets how long Request waits for a reply. The default is 2 seconds.
+func WithTimeout(d time.Duration) Option {
+	return func(o *options) { o.timeout = d }
 }
 
 // WithRawEvents also delivers every parsed sentence as a gps.RawEvent holding a go-nmea Sentence,
@@ -60,11 +75,17 @@ type Receiver struct {
 	w         *stream.Writer // nil if rc is not an io.Writer
 	log       *slog.Logger
 	rawEvents bool
+	timeout   time.Duration
 	q         *queue.Queue[gps.Event]
+	done      chan struct{} // closed when reading stops
 	closeOnce sync.Once
 	closeErr  error
+	sem       chan struct{} // held by the request in flight
 
 	mu          sync.Mutex
+	pending     *pending
+	closed      bool
+	readErr     error // why reading stopped, gps.ErrClosed after Close
 	fix         gps.Fix
 	hasFix      bool
 	sky         gps.SkyView
@@ -80,7 +101,7 @@ var _ gps.Source = (*Receiver)(nil)
 // If rc is also an io.Writer, such as a serial port, Send and WriteFrame can send commands while
 // reading continues. Binary frames (UBX, RTCM3) on the same connection are skipped cleanly.
 func New(rc io.ReadCloser, opts ...Option) *Receiver {
-	o := options{logger: slog.Default(), buffer: defaultBuffer}
+	o := options{logger: slog.Default(), buffer: defaultBuffer, timeout: defaultTimeout}
 	for _, opt := range opts {
 		opt(&o)
 	}
@@ -88,7 +109,10 @@ func New(rc io.ReadCloser, opts ...Option) *Receiver {
 		rc:        rc,
 		log:       o.logger,
 		rawEvents: o.rawEvents,
+		timeout:   o.timeout,
 		q:         queue.New[gps.Event](o.buffer),
+		done:      make(chan struct{}),
+		sem:       make(chan struct{}, 1),
 	}
 	if w, ok := rc.(io.Writer); ok {
 		r.w = stream.NewWriter(w)
@@ -146,8 +170,74 @@ func (r *Receiver) WriteFrame(ctx context.Context, frame []byte) error {
 // Close stops reading and closes the connection. Buffered events are discarded and Next returns
 // gps.ErrClosed.
 func (r *Receiver) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	r.q.Close(gps.ErrClosed, true)
 	return r.closeConn()
+}
+
+// pending is the request in flight.
+type pending struct {
+	match func(line string) bool
+	ch    chan string
+}
+
+// Request sends the sentence built from body and returns the first line, without its terminator,
+// that match accepts. Lines are offered to match before parsing, so replies go-nmea cannot parse
+// still match; they also go through normal processing. Requests run one at a time. Request
+// returns ErrTimeout if no reply arrives within the receiver's timeout.
+func (r *Receiver) Request(ctx context.Context, body string, match func(line string) bool) (string, error) {
+	if r.w == nil {
+		return "", ErrReadOnly
+	}
+	select {
+	case r.sem <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	defer func() { <-r.sem }()
+
+	p := &pending{match: match, ch: make(chan string, 1)}
+	r.mu.Lock()
+	r.pending = p
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.pending = nil
+		r.mu.Unlock()
+	}()
+	if err := r.Send(ctx, body); err != nil {
+		return "", err
+	}
+	timer := time.NewTimer(r.timeout)
+	defer timer.Stop()
+	select {
+	case line := <-p.ch:
+		return line, nil
+	case <-timer.C:
+		return "", fmt.Errorf("%w: %s", ErrTimeout, body)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-r.done:
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return "", r.readErr
+	}
+}
+
+// dispatch offers a line to the request in flight.
+func (r *Receiver) dispatch(line string) {
+	r.mu.Lock()
+	p := r.pending
+	r.mu.Unlock()
+	if p == nil || !p.match(line) {
+		return
+	}
+	select {
+	case p.ch <- line:
+	default:
+	}
 }
 
 func (r *Receiver) closeConn() error {
@@ -170,6 +260,13 @@ func (r *Receiver) readLoop() {
 				r.push(ev)
 			}
 			r.q.Close(err, false)
+			r.mu.Lock()
+			if r.closed {
+				err = gps.ErrClosed
+			}
+			r.readErr = err
+			r.mu.Unlock()
+			close(r.done)
 			if err := r.closeConn(); err != nil {
 				r.log.Debug("Failed to close NMEA connection", slog.Any("error", err))
 			}
@@ -182,6 +279,7 @@ func (r *Receiver) readLoop() {
 			continue
 		}
 		line := f.Sentence()
+		r.dispatch(line)
 		s, err := asm.Parse(line)
 		if err != nil {
 			r.mu.Lock()

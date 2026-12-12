@@ -1,4 +1,4 @@
-// Command gpsmon prints fixes and satellite views from a serial NMEA receiver or gpsd.
+// Command gpsmon prints fixes and satellite views from a serial NMEA or u-blox receiver, or gpsd.
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"samuelks.com/gps/gpsd"
 	"samuelks.com/gps/nmea"
 	"samuelks.com/gps/serial"
+	"samuelks.com/gps/ublox"
 )
 
 func main() {
@@ -24,6 +25,7 @@ func main() {
 	flagBaud := flag.Int("baud", serial.DefaultBaudRate, "Serial baud rate, 0 to detect")
 	flagList := flag.Bool("list", false, "List serial ports and exit")
 	flagGPSD := flag.String("gpsd", "", "gpsd address, e.g. "+gpsd.DefaultAddr)
+	flagUblox := flag.Bool("ublox", false, "Read the serial receiver as a u-blox: fixes from NAV-PVT, falling back to NMEA")
 	flagRaw := flag.Bool("raw", false, "Also print raw protocol messages")
 	flagDebug := flag.Bool("debug", false, "Enable debug logging")
 	flag.Parse()
@@ -43,17 +45,17 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*flagSerial, *flagBaud, *flagGPSD, *flagRaw); err != nil {
+	if err := run(*flagSerial, *flagBaud, *flagGPSD, *flagUblox, *flagRaw); err != nil {
 		slog.Error("gpsmon failed", slog.Any("error", err))
 		os.Exit(1)
 	}
 }
 
-func run(serialPath string, baud int, gpsdAddr string, raw bool) error {
+func run(serialPath string, baud int, gpsdAddr string, useUblox, raw bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	src, err := open(ctx, serialPath, baud, gpsdAddr, raw)
+	src, err := open(ctx, serialPath, baud, gpsdAddr, useUblox, raw)
 	if err != nil {
 		return err
 	}
@@ -83,7 +85,7 @@ func run(serialPath string, baud int, gpsdAddr string, raw bool) error {
 	}
 }
 
-func open(ctx context.Context, serialPath string, baud int, gpsdAddr string, raw bool) (gps.Source, error) {
+func open(ctx context.Context, serialPath string, baud int, gpsdAddr string, useUblox, raw bool) (gps.Source, error) {
 	if gpsdAddr != "" {
 		var opts []gpsd.Option
 		if raw {
@@ -108,6 +110,13 @@ func open(ctx context.Context, serialPath string, baud int, gpsdAddr string, raw
 			return nil, err
 		}
 		slog.Info("Detected baud rate", slog.Int("baud", rate))
+	}
+	if useUblox {
+		var opts []ublox.Option
+		if raw {
+			opts = append(opts, ublox.WithRawEvents())
+		}
+		return ublox.New(port, opts...), nil
 	}
 	var opts []nmea.Option
 	if raw {

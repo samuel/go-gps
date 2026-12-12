@@ -44,11 +44,15 @@ var (
 	_ Message = (*NavTimeUTC)(nil)
 	_ Message = (*CfgCfg)(nil)
 	_ Message = (*CfgGnss)(nil)
+	_ Message = (*CfgInf)(nil)
+	_ Message = (*CfgItfm)(nil)
 	_ Message = (*CfgMsg)(nil)
 	_ Message = (*CfgNav5)(nil)
+	_ Message = (*CfgNmea)(nil)
 	_ Message = (*CfgPrt)(nil)
 	_ Message = (*CfgRate)(nil)
 	_ Message = (*CfgRst)(nil)
+	_ Message = (*CfgRxm)(nil)
 	_ Message = (*CfgValdel)(nil)
 	_ Message = (*CfgValget)(nil)
 	_ Message = (*CfgValset)(nil)
@@ -107,16 +111,24 @@ func message(cls, id byte) Message {
 			return &CfgCfg{}
 		case MsgCfgGnss:
 			return &CfgGnss{}
+		case MsgCfgInf:
+			return &CfgInf{}
+		case MsgCfgItfm:
+			return &CfgItfm{}
 		case MsgCfgMsg:
 			return &CfgMsg{}
 		case MsgCfgNav5:
 			return &CfgNav5{}
+		case MsgCfgNmea:
+			return &CfgNmea{}
 		case MsgCfgPrt:
 			return &CfgPrt{}
 		case MsgCfgRate:
 			return &CfgRate{}
 		case MsgCfgRst:
 			return &CfgRst{}
+		case MsgCfgRxm:
+			return &CfgRxm{}
 		case MsgCfgValdel:
 			return &CfgValdel{}
 		case MsgCfgValget:
@@ -153,7 +165,8 @@ func message(cls, id byte) Message {
 
 // Poll returns the request that queries the current value of msg: the same
 // class and ID with the selector payload the protocol requires, which is none
-// for most messages, the message key for CFG-MSG, and the port ID for CFG-PRT.
+// for most messages, the message key for CFG-MSG, the port ID for CFG-PRT, and
+// the protocol for CFG-INF.
 func Poll(msg Message) *Raw {
 	var payload []byte
 	switch m := msg.(type) {
@@ -161,6 +174,8 @@ func Poll(msg Message) *Raw {
 		payload = []byte{m.MsgClass, m.MsgID}
 	case *CfgPrt:
 		payload = []byte{m.PortID}
+	case *CfgInf:
+		payload = []byte{m.ProtocolID}
 	}
 	return &Raw{ClsID: msg.Class(), MsgID: msg.ID(), Payload: payload}
 }
@@ -191,11 +206,15 @@ const (
 	MsgAckNak byte = 0x00
 
 	MsgCfgMsg    byte = 0x01
+	MsgCfgInf    byte = 0x02
 	MsgCfgPrt    byte = 0x03
 	MsgCfgRst    byte = 0x04
 	MsgCfgRate   byte = 0x08
 	MsgCfgCfg    byte = 0x09
+	MsgCfgRxm    byte = 0x11
+	MsgCfgNmea   byte = 0x17
 	MsgCfgNav5   byte = 0x24
+	MsgCfgItfm   byte = 0x39
 	MsgCfgGnss   byte = 0x3E
 	MsgCfgValset byte = 0x8A
 	MsgCfgValget byte = 0x8B
@@ -210,11 +229,18 @@ const (
 
 	MsgMonVer byte = 0x04
 
+	MsgNavPosecef byte = 0x01
 	MsgNavPosllh  byte = 0x02
 	MsgNavStatus  byte = 0x03
 	MsgNavDop     byte = 0x04
+	MsgNavSol     byte = 0x06
 	MsgNavPvt     byte = 0x07
+	MsgNavVelecef byte = 0x11
+	MsgNavVelned  byte = 0x12
+	MsgNavTimeGPS byte = 0x20
 	MsgNavTimeUTC byte = 0x21
+	MsgNavClock   byte = 0x22
+	MsgNavSVInfo  byte = 0x30
 	MsgNavSat     byte = 0x35
 
 	MsgRxmPMReq byte = 0x41

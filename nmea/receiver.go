@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	gonmea "github.com/adrianmo/go-nmea"
 	"samuelks.com/gps"
 	"samuelks.com/gps/internal/queue"
 	"samuelks.com/gps/stream"
@@ -61,7 +60,6 @@ type Receiver struct {
 	w         *stream.Writer // nil if rc is not an io.Writer
 	log       *slog.Logger
 	rawEvents bool
-	parser    gonmea.SentenceParser
 	q         *queue.Queue[gps.Event]
 	closeOnce sync.Once
 	closeErr  error
@@ -90,10 +88,7 @@ func New(rc io.ReadCloser, opts ...Option) *Receiver {
 		rc:        rc,
 		log:       o.logger,
 		rawEvents: o.rawEvents,
-		parser: gonmea.SentenceParser{
-			CustomParsers: map[string]gonmea.ParserFunc{TypeGST: parseGST},
-		},
-		q: queue.New[gps.Event](o.buffer),
+		q:         queue.New[gps.Event](o.buffer),
 	}
 	if w, ok := rc.(io.Writer); ok {
 		r.w = stream.NewWriter(w)
@@ -163,7 +158,7 @@ func (r *Receiver) closeConn() error {
 }
 
 func (r *Receiver) readLoop() {
-	asm := newAssembler()
+	asm := NewAssembler()
 	fr := stream.NewReader(r.rc)
 	for {
 		f, err := fr.Next()
@@ -171,7 +166,7 @@ func (r *Receiver) readLoop() {
 		r.streamStats = fr.Stats()
 		r.mu.Unlock()
 		if err != nil {
-			for _, ev := range asm.finish() {
+			for _, ev := range asm.Finish() {
 				r.push(ev)
 			}
 			r.q.Close(err, false)
@@ -187,7 +182,7 @@ func (r *Receiver) readLoop() {
 			continue
 		}
 		line := f.Sentence()
-		s, err := r.parser.Parse(line)
+		s, err := asm.Parse(line)
 		if err != nil {
 			r.mu.Lock()
 			r.parseErrors++
@@ -201,7 +196,7 @@ func (r *Receiver) readLoop() {
 		if r.rawEvents {
 			r.q.Push(gps.RawEvent{Message: s})
 		}
-		for _, ev := range asm.add(s, time.Now()) {
+		for _, ev := range asm.Add(s, time.Now()) {
 			r.push(ev)
 		}
 	}

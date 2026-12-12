@@ -444,3 +444,184 @@ func (m *CfgGnss) UnmarshalBinary(b []byte) error {
 	}
 	return nil
 }
+
+// Protocols for CfgInf.ProtocolID.
+const (
+	InfProtoUBX  byte = 0
+	InfProtoNMEA byte = 1 // INF messages sent as NMEA TXT sentences
+)
+
+// INF level bits for CfgInf.Masks.
+const (
+	InfMaskError   byte = 1 << 0
+	InfMaskWarning byte = 1 << 1
+	InfMaskNotice  byte = 1 << 2
+	InfMaskTest    byte = 1 << 3
+	InfMaskDebug   byte = 1 << 4
+)
+
+// CfgInf selects which INF levels the receiver sends in one protocol, per
+// port. Masks has no entries in the poll and six in a set, one per port in
+// PortDDC order (the sixth is reserved). Setting every NMEA mask to zero turns
+// off TXT sentences.
+type CfgInf struct {
+	ProtocolID byte // InfProto constants
+	Masks      []byte
+}
+
+func (*CfgInf) Class() byte { return ClassCFG }
+func (*CfgInf) ID() byte    { return MsgCfgInf }
+
+func (m *CfgInf) MarshalBinary() ([]byte, error) {
+	switch len(m.Masks) {
+	case 0:
+		return []byte{m.ProtocolID}, nil
+	case 6:
+		b := make([]byte, 4, 10)
+		b[0] = m.ProtocolID
+		return append(b, m.Masks...), nil
+	}
+	return nil, fmt.Errorf("ubx: CFG-INF needs 0 (poll) or 6 (per port) masks, got %d", len(m.Masks))
+}
+
+// UnmarshalBinary decodes the first protocol block of a response; receivers
+// answer a poll with one block for the polled protocol.
+func (m *CfgInf) UnmarshalBinary(b []byte) error {
+	if len(b) < 1 {
+		return errShort("CFG-INF", len(b), 1)
+	}
+	m.ProtocolID = b[0]
+	m.Masks = nil
+	if len(b) >= 10 {
+		m.Masks = append([]byte(nil), b[4:10]...)
+	}
+	return nil
+}
+
+// Low power modes for CfgRxm.LPMode.
+const (
+	RxmContinuous byte = 0
+	RxmPowerSave  byte = 1
+)
+
+// CfgRxm selects the power mode of generation 6 through 8 receivers.
+type CfgRxm struct {
+	LPMode byte // Rxm constants
+}
+
+func (*CfgRxm) Class() byte { return ClassCFG }
+func (*CfgRxm) ID() byte    { return MsgCfgRxm }
+
+func (m *CfgRxm) MarshalBinary() ([]byte, error) {
+	// The first byte is reserved and must be 8.
+	return []byte{8, m.LPMode}, nil
+}
+
+func (m *CfgRxm) UnmarshalBinary(b []byte) error {
+	if len(b) < 2 {
+		return errShort("CFG-RXM", len(b), 2)
+	}
+	m.LPMode = b[1]
+	return nil
+}
+
+// CfgItfm.Config bits. The rest of Config and Config2 hold thresholds and
+// reserved bits the receiver expects unchanged, so set the enable bit on a
+// polled value or start from the defaults.
+const (
+	ItfmEnable         uint32 = 1 << 31
+	ItfmDefaultConfig  uint32 = 0x2D62ACF3 // thresholds and reserved bits, disabled
+	ItfmDefaultConfig2 uint32 = 0x0000031E
+)
+
+// CfgItfm configures jamming and interference monitoring.
+type CfgItfm struct {
+	Config  uint32 // ItfmEnable and thresholds
+	Config2 uint32 // antenna setting and reserved bits
+}
+
+func (*CfgItfm) Class() byte { return ClassCFG }
+func (*CfgItfm) ID() byte    { return MsgCfgItfm }
+
+func (m *CfgItfm) MarshalBinary() ([]byte, error) {
+	b := make([]byte, 8)
+	p32(b, 0, m.Config)
+	p32(b, 4, m.Config2)
+	return b, nil
+}
+
+func (m *CfgItfm) UnmarshalBinary(b []byte) error {
+	if len(b) < 8 {
+		return errShort("CFG-ITFM", len(b), 8)
+	}
+	m.Config = u32(b, 0)
+	m.Config2 = u32(b, 4)
+	return nil
+}
+
+// NMEA protocol versions for CfgNmea.NMEAVersion.
+const (
+	NMEAVersion21  byte = 0x21
+	NMEAVersion23  byte = 0x23
+	NMEAVersion40  byte = 0x40
+	NMEAVersion41  byte = 0x41
+	NMEAVersion411 byte = 0x4B
+)
+
+// CfgNmea configures the receiver's NMEA output. The payload is 4 bytes on
+// generation 6, 12 on generation 7, and 20 on generation 8; Form holds the
+// length decoded and picks the one encoded, 20 when zero. Change a polled
+// value rather than build one so the receiver gets the form it knows.
+type CfgNmea struct {
+	Form         int // payload length: 4, 12, or 20
+	Filter       byte
+	NMEAVersion  byte // NMEAVersion constants
+	NumSV        byte // satellites per GSV run, 0 for no limit
+	Flags        byte
+	GNSSToFilter uint32
+	SVNumbering  byte
+	MainTalkerID byte
+	GSVTalkerID  byte
+	BdsTalkerID  [2]byte
+}
+
+func (*CfgNmea) Class() byte { return ClassCFG }
+func (*CfgNmea) ID() byte    { return MsgCfgNmea }
+
+func (m *CfgNmea) MarshalBinary() ([]byte, error) {
+	form := m.Form
+	if form == 0 {
+		form = 20
+	}
+	if form != 4 && form != 12 && form != 20 {
+		return nil, fmt.Errorf("ubx: CFG-NMEA form is 4, 12, or 20 bytes, not %d", form)
+	}
+	b := make([]byte, form)
+	b[0], b[1], b[2], b[3] = m.Filter, m.NMEAVersion, m.NumSV, m.Flags
+	if form >= 12 {
+		p32(b, 4, m.GNSSToFilter)
+		b[8], b[9], b[10] = m.SVNumbering, m.MainTalkerID, m.GSVTalkerID
+	}
+	if form == 20 {
+		b[11] = 1 // message version
+		b[12], b[13] = m.BdsTalkerID[0], m.BdsTalkerID[1]
+	}
+	return b, nil
+}
+
+func (m *CfgNmea) UnmarshalBinary(b []byte) error {
+	if len(b) < 4 {
+		return errShort("CFG-NMEA", len(b), 4)
+	}
+	*m = CfgNmea{Form: 4, Filter: b[0], NMEAVersion: b[1], NumSV: b[2], Flags: b[3]}
+	if len(b) >= 12 {
+		m.Form = 12
+		m.GNSSToFilter = u32(b, 4)
+		m.SVNumbering, m.MainTalkerID, m.GSVTalkerID = b[8], b[9], b[10]
+	}
+	if len(b) >= 20 {
+		m.Form = 20
+		m.BdsTalkerID = [2]byte{b[12], b[13]}
+	}
+	return nil
+}

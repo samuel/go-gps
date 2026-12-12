@@ -650,3 +650,80 @@ func TestDecodeShortPayloads(t *testing.T) {
 		}
 	}
 }
+
+func TestCfgInf(t *testing.T) {
+	poll := &CfgInf{ProtocolID: InfProtoNMEA}
+	roundTrip(t, poll)
+	if got := Poll(poll); !bytes.Equal(got.Payload, []byte{InfProtoNMEA}) {
+		t.Errorf("poll payload = % X", got.Payload)
+	}
+	// Turning TXT sentences off on every port.
+	off := &CfgInf{ProtocolID: InfProtoNMEA, Masks: make([]byte, 6)}
+	roundTrip(t, off)
+	got, err := off.MarshalBinary()
+	if want := []byte{1, 0, 0, 0, 0, 0, 0, 0, 0, 0}; err != nil || !bytes.Equal(got, want) {
+		t.Errorf("payload = % X, %v, want % X", got, err, want)
+	}
+	if _, err := (&CfgInf{Masks: []byte{1}}).MarshalBinary(); err == nil {
+		t.Error("CFG-INF accepted one mask")
+	}
+}
+
+func TestCfgRxm(t *testing.T) {
+	m := &CfgRxm{LPMode: RxmPowerSave}
+	roundTrip(t, m)
+	if got, _ := m.MarshalBinary(); !bytes.Equal(got, []byte{8, 1}) {
+		t.Errorf("payload = % X", got)
+	}
+}
+
+func TestCfgItfm(t *testing.T) {
+	m := &CfgItfm{Config: ItfmDefaultConfig | ItfmEnable, Config2: ItfmDefaultConfig2}
+	roundTrip(t, m)
+	// The bytes common receiver setup code sends for generations 6 and 7.
+	got, _ := m.MarshalBinary()
+	if want := []byte{0xF3, 0xAC, 0x62, 0xAD, 0x1E, 0x03, 0x00, 0x00}; !bytes.Equal(got, want) {
+		t.Errorf("payload = % X, want % X", got, want)
+	}
+}
+
+func TestCfgNmeaForms(t *testing.T) {
+	for _, m := range []*CfgNmea{
+		{Form: 4, NMEAVersion: NMEAVersion23, Flags: 0x02},
+		{Form: 12, NMEAVersion: NMEAVersion23, GNSSToFilter: 0x10, MainTalkerID: 1},
+		{Form: 20, NMEAVersion: NMEAVersion41, NumSV: 12, BdsTalkerID: [2]byte{'G', 'B'}},
+	} {
+		roundTrip(t, m)
+		got, err := m.MarshalBinary()
+		if err != nil || len(got) != m.Form || got[1] != m.NMEAVersion {
+			t.Errorf("form %d payload = % X, %v", m.Form, got, err)
+		}
+		if m.Form == 20 && got[11] != 1 {
+			t.Errorf("form 20 version = %d, want 1", got[11])
+		}
+	}
+	if got, _ := (&CfgNmea{}).MarshalBinary(); len(got) != 20 {
+		t.Errorf("zero form encodes %d bytes, want 20", len(got))
+	}
+	if _, err := (&CfgNmea{Form: 8}).MarshalBinary(); err == nil {
+		t.Error("CFG-NMEA accepted an 8-byte form")
+	}
+}
+
+func TestNames(t *testing.T) {
+	if got := MessageName(ClassNAV, MsgNavPvt); got != "NAV-PVT" {
+		t.Errorf("MessageName = %q", got)
+	}
+	if got := MessageName(0x02, 0x15); got != "02-15" {
+		t.Errorf("MessageName = %q", got)
+	}
+	if cls, id, ok := MessageByName("NMEA-GSV"); !ok || cls != ClassNMEA || id != MsgNmeaGSV {
+		t.Errorf("MessageByName = %02X %02X %v", cls, id, ok)
+	}
+	if k, ok := KeyByName("CFG-MSGOUT-NMEA_ID_GGA_USB"); !ok || k != mustKeyMsgOut(t, ClassNMEA, MsgNmeaGGA, PortUSB) {
+		t.Errorf("KeyByName = %v, %v", k, ok)
+	}
+	if _, ok := KeyByName("CFG-NOPE"); ok {
+		t.Error("KeyByName found an unknown name")
+	}
+}

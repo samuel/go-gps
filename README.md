@@ -17,9 +17,10 @@ go get samuelks.com/gps
 | `samuelks.com/gps/serial` | Open serial ports, list likely GNSS ports, detect the baud rate |
 | `samuelks.com/gps/stream` | Split a byte stream into NMEA, UBX and RTCM3 frames; encode frames |
 | `samuelks.com/gps/ubx` | u-blox binary protocol messages, encode and decode, no I/O |
+| `samuelks.com/gps/ublox` | u-blox receiver: fixes from UBX or NMEA, requests, configuration |
 
-Both `nmea.Receiver` and `gpsd.Client` implement `gps.Source`, so code written against the
-interface works with either.
+`nmea.Receiver`, `ublox.Receiver` and `gpsd.Client` implement `gps.Source`, so code written
+against the interface works with any of them.
 
 ## Data model
 
@@ -95,9 +96,9 @@ frames from concurrent goroutines without interleaving.
 
 The `ubx` package encodes and decodes u-blox binary messages: `Decode` turns a verified payload
 into a typed message (unknown ones become `Raw`), `Append` builds a frame, and `Poll` builds the
-query for a message's current value. Where the protocol varies across receiver generations, both
-forms encode and decode — CFG-MSG is 3 bytes on generation 6 and 8 bytes on generation 8 and
-later, CFG-CFG comes in 12- and 13-byte forms, NAV-PVT in 84- and 92-byte forms. The generation
+query for a message's current value. Where the protocol varies across receiver generations, every
+form encodes and decodes — CFG-MSG sets one port's rate in 3 bytes or all ports' in 8, CFG-CFG
+comes in 12- and 13-byte forms, NAV-PVT in 84- and 92-byte forms, CFG-NMEA in 4, 12 and 20. The generation
 9/10 configuration key database (`CfgValset` and friends) covers the port, rate, signal and
 message-rate keys, including `KeyMsgOut` for the per-port output rate of a message.
 
@@ -108,6 +109,58 @@ if ver, ok := msg.(*ubx.MonVer); ok {
 	fmt.Println(ver.SW, ver.HW, ver.Extensions)
 }
 ```
+
+### Device control
+
+`ublox.Receiver` reads a u-blox receiver (or a u-blox-protocol clone) and implements `gps.Source`.
+Fixes come from NAV-PVT, with HDOP and VDOP from the same epoch's NAV-DOP, and satellite views
+from NAV-SAT; while the receiver does not send those, its NMEA output is used instead.
+
+```go
+port, err := serial.Open("/dev/ttyACM0", serial.WithBaud(9600))
+if err != nil {
+	return err
+}
+r := ublox.New(port)
+defer r.Close()
+
+info, err := r.Identify(ctx) // MON-VER: generation, protocol version, firmware
+if err != nil {
+	return err
+}
+if err := r.SetMessageRate(ctx, ubx.ClassNAV, ubx.MsgNavPvt, 1); err != nil {
+	return err
+}
+```
+
+`Poll` asks for a message's current value and `Send` waits for a CFG message's ACK, returning
+`ErrNAK`, `ErrNoResponse` (acknowledged without an answer) or `ErrTimeout`. Requests run one at
+a time and ACKs are matched by the class and ID they carry. The configuration methods (`SetBaud`,
+`SetRate`, `SetMessageRate`, `SetProtocols`, `SetDynamicModel`, `SetGNSS`, `SetPowerSave`,
+`SetJammingDetection`, `SetNMEAVersion`, `SetTextLevels`) use configuration keys on generation 9
+and later and legacy CFG messages otherwise, including on clones that reject MON-VER. Changes go
+to the working configuration; `Save`, `Load` and `ResetToDefaults` manage the stored one, and
+`Restart` does a hot, warm or cold GNSS restart. Two recipes: `RestoreNMEA` brings back standard
+NMEA output on a receiver another program left silent (not saved), and `ApplyLowPowerPreset` sets
+up a battery-powered tracker (saved).
+
+### Hardware tests
+
+Run these on each rig after changing `ublox` or `ubx`; build with
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0` for the uConsole, which also checks the no-cgo build.
+
+- **u-blox 7** (USB, `/dev/cu.usbmodem*`, protocol 14): `ubxtool info` reports generation 7;
+  `ubxtool dump` lists port settings and CFG-MSG rates; `gpsmon -ublox` shows fixes from NMEA,
+  then from NAV-PVT after `ubxtool set msg NAV-PVT 1`; `ubxtool baud 115200` and back.
+- **uConsole GPS** (`ssh uconsole`, `/dev/ttyS0`, 9600 8N1, u-blox-protocol multi-GNSS clone):
+  `ubxtool info` reports an unknown generation (MON-VER NAKed); `dump` shows the observed output
+  while polls fail (CFG-PRT NAKed, CFG-MSG polls ACKed without an answer). After gpsd its output is
+  UBX NAV-SOL/POSECEF/VELECEF/TIMEGPS/DOP plus TXT; `ubxtool preset nmea` restores GGA, GSA, GSV,
+  RMC and VTG and `gpsmon -ublox` then shows fixes and sky views through the NMEA fallback.
+  CFG-MSG and CFG-RATE sets are accepted (NAV-PVT and NAV-SAT are acknowledged but never sent);
+  CFG-PRT, CFG-NAV5, CFG-GNSS, CFG-ITFM, CFG-RXM, CFG-NMEA and CFG-INF are NAKed, so `ubxtool baud`
+  reports the rejection and the link stays at 9600. NAKs arrive at the next navigation epoch,
+  up to a second late. `ubxtool reset hot` restarts the engine.
 
 ## gpsd
 
@@ -128,8 +181,12 @@ reply.
 ## Tools
 
 - `go run ./cmd/gpsmon -serial /dev/ttyUSB0 -baud 9600` or `-gpsd localhost:2947` prints fixes
-  and satellite summaries; `-raw` also prints protocol messages, `-baud 0` detects the rate, and
-  `-list` lists serial ports.
+  and satellite summaries; `-raw` also prints protocol messages, `-baud 0` detects the rate,
+  `-ublox` reads the serial receiver through `ublox.Receiver`, and `-list` lists serial ports.
+- `go run ./cmd/ubxtool -serial /dev/ttyACM0 COMMAND` inspects and configures u-blox receivers:
+  `dump` (observed output, port settings, message rates — the thing to run on a silent receiver),
+  `info`, `get`, `set`, `preset lowpower|nmea`, `save`, `load`, `defaults`, `reset hot|warm|cold`
+  and `baud`. Run it without arguments for details.
 - `go run ./cmd/gpsdcli -addr localhost:2947` shows position and satellites from gpsd.
 
 ## License

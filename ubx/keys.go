@@ -111,6 +111,21 @@ const (
 	KeySignalQzssL1Ena  Key = 0x10310012
 	KeySignalGloL1Ena   Key = 0x10310018
 
+	// CFG-INFMSG, INF level masks (InfMask bits) per protocol and port
+	KeyInfmsgUBXI2C    Key = 0x20920001
+	KeyInfmsgUBXUart1  Key = 0x20920002
+	KeyInfmsgUBXUart2  Key = 0x20920003
+	KeyInfmsgUBXUsb    Key = 0x20920004
+	KeyInfmsgUBXSpi    Key = 0x20920005
+	KeyInfmsgNMEAI2C   Key = 0x20920006
+	KeyInfmsgNMEAUart1 Key = 0x20920007
+	KeyInfmsgNMEAUart2 Key = 0x20920008
+	KeyInfmsgNMEAUsb   Key = 0x20920009
+	KeyInfmsgNMEASpi   Key = 0x2092000A
+
+	// CFG-NMEA
+	KeyNMEAProtVer Key = 0x20930001 // E1, 21, 23, 40, 41, or 42 for 4.11
+
 	// CFG-SBAS, a bitfield wide enough to need all eight bytes
 	KeySbasPrnScanMask Key = 0x50360006 // X8, PRN scan mask
 )
@@ -220,7 +235,20 @@ var keyNames = map[Key]string{
 	KeySignalQzssL1Ena:    "CFG-SIGNAL-QZSS_L1CA_ENA",
 	KeySignalGloL1Ena:     "CFG-SIGNAL-GLO_L1_ENA",
 	KeySbasPrnScanMask:    "CFG-SBAS-PRNSCANMASK",
+	KeyInfmsgUBXI2C:       "CFG-INFMSG-UBX_I2C",
+	KeyInfmsgUBXUart1:     "CFG-INFMSG-UBX_UART1",
+	KeyInfmsgUBXUart2:     "CFG-INFMSG-UBX_UART2",
+	KeyInfmsgUBXUsb:       "CFG-INFMSG-UBX_USB",
+	KeyInfmsgUBXSpi:       "CFG-INFMSG-UBX_SPI",
+	KeyInfmsgNMEAI2C:      "CFG-INFMSG-NMEA_I2C",
+	KeyInfmsgNMEAUart1:    "CFG-INFMSG-NMEA_UART1",
+	KeyInfmsgNMEAUart2:    "CFG-INFMSG-NMEA_UART2",
+	KeyInfmsgNMEAUsb:      "CFG-INFMSG-NMEA_USB",
+	KeyInfmsgNMEASpi:      "CFG-INFMSG-NMEA_SPI",
+	KeyNMEAProtVer:        "CFG-NMEA-PROTVER",
 }
+
+var keysByName = make(map[string]Key)
 
 var msgOutPorts = [...]string{"I2C", "UART1", "UART2", "USB", "SPI"}
 
@@ -230,6 +258,15 @@ func init() {
 			keyNames[entry.base+Key(port)] = "CFG-MSGOUT-" + entry.name + "_" + suffix
 		}
 	}
+	for k, name := range keyNames {
+		keysByName[name] = k
+	}
+}
+
+// KeyByName returns the key KeyName names.
+func KeyByName(name string) (Key, bool) {
+	k, ok := keysByName[name]
+	return k, ok
 }
 
 // KeyName returns the u-blox name of a key, or its value in hexadecimal when

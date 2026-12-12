@@ -429,3 +429,36 @@ func (a *assembler) emitSky() gps.Event {
 		Satellites: sats,
 	}}
 }
+
+// Assembler parses NMEA sentences and groups them into fixes and satellite views the way Receiver
+// does, for callers that read the connection themselves, such as a receiver that mixes NMEA with
+// a binary protocol. It is not safe for concurrent use.
+type Assembler struct {
+	parser gonmea.SentenceParser
+	asm    *assembler
+}
+
+// NewAssembler returns an Assembler with no epoch in progress.
+func NewAssembler() *Assembler {
+	return &Assembler{
+		parser: gonmea.SentenceParser{
+			CustomParsers: map[string]gonmea.ParserFunc{TypeGST: parseGST},
+		},
+		asm: newAssembler(),
+	}
+}
+
+// Parse parses one sentence without its line terminator, including the GST type go-nmea lacks.
+func (a *Assembler) Parse(line string) (gonmea.Sentence, error) {
+	return a.parser.Parse(line)
+}
+
+// Add processes a sentence received at now and returns the events it completes.
+func (a *Assembler) Add(s gonmea.Sentence, now time.Time) []gps.Event {
+	return a.asm.add(s, now)
+}
+
+// Finish returns the pending epoch's events, for when the input ends.
+func (a *Assembler) Finish() []gps.Event {
+	return a.asm.finish()
+}

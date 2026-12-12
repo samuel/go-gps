@@ -65,8 +65,8 @@ func (r *Receiver) ApplyLowPowerPreset(ctx context.Context) error {
 
 // RestoreNMEA brings back standard NMEA output on a receiver another program left silent or
 // UBX-only, such as gpsd in its native u-blox mode: UBX and NMEA in and out on this port, and GGA,
-// GSA, GSV, RMC, and VTG every solution. Some u-blox-protocol clones reject CFG-PRT outright while
-// still sending NMEA; a rejected protocol change is skipped. The change is not saved.
+// GSA, GSV, RMC, and VTG every solution. A rejected protocol change is skipped, since a receiver
+// that refuses it may still send NMEA. The change is not saved.
 func (r *Receiver) RestoreNMEA(ctx context.Context) error {
 	both := ubx.ProtoUBX | ubx.ProtoNMEA
 	return r.runSteps(ctx, []step{

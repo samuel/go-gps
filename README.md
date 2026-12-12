@@ -239,9 +239,12 @@ CGO_ENABLED=0` for the RAK gateway, which also checks the no-cgo build.
   UBX NAV-SOL/POSECEF/VELECEF/TIMEGPS/DOP plus TXT; `ubxtool preset nmea` restores GGA, GSA, GSV,
   RMC and VTG and `gpsmon -ublox` then shows fixes and sky views through the NMEA fallback.
   CFG-MSG and CFG-RATE sets are accepted (NAV-PVT and NAV-SAT are acknowledged but never sent);
-  CFG-NAV5, CFG-GNSS, CFG-ITFM, CFG-RXM, CFG-NMEA and CFG-INF are NAKed. CFG-PRT and `ubxtool
-  baud` were tested only with a wrong CFG-PRT message ID and need a retest. NAKs arrive at the next navigation epoch,
-  up to a second late. `ubxtool reset hot` restarts the engine.
+  CFG-NAV5, CFG-GNSS, CFG-ITFM, CFG-RXM, CFG-NMEA and CFG-INF are NAKed. CFG-PRT polls are NAKed
+  but CFG-PRT sets are accepted, so `SetBaud` and `SetProtocols` work from the assumed UART1 8N1
+  settings: `ubxtool baud 38400` and `baud 115200` and back to 9600 each switched the receiver and
+  `gpsmon -baud 0` found the new rate. The clone acknowledges a rate change at the old rate,
+  then switches. Answers to every request arrive at the next navigation
+  epoch, up to a second late. `ubxtool reset hot` restarts the engine.
 
 ## gpsd
 

@@ -25,6 +25,38 @@ go get samuelks.com/gps
 `nmea.Receiver`, `ublox.Receiver` and `gpsd.Client` implement `gps.Source`, so code written
 against the interface works with any of them.
 
+## Supported devices
+
+| Device | Through | Tested on hardware |
+| --- | --- | --- |
+| Any NMEA 0183 receiver | `nmea.Receiver` over a serial port or any stream | Yes: the two receivers below |
+| u-blox generation 6-8 (protocol 13-23) | `ublox.Receiver`, legacy CFG messages | Generation 7: MAX-7Q on a RAK2245 Pi HAT |
+| u-blox generation 9-10 (protocol 27+) | `ublox.Receiver`, configuration keys | No; simulated only |
+| u-blox-protocol clones | `ublox.Receiver`, NMEA fallback | Yes: the uConsole GPS module |
+| MediaTek (PMTK) receivers | `nmea.Receiver` and `mtk` | No; simulated only |
+| RTK receivers taking RTCM3 | `ntrip` into `nmea` or `ublox` receivers | No; against a fake caster |
+| gpsd 3.x | `gpsd.Client` | Yes: gpsd 3.25 on the uConsole |
+
+Serial ports open through `samuelks.com/serial` on Linux, macOS and Windows; port discovery ranks
+u-blox receivers first, then common USB-serial bridges.
+
+## Example
+
+```go
+port, err := serial.Open("/dev/ttyACM0", serial.WithBaud(9600))
+if err != nil {
+	return err
+}
+src := nmea.New(port) // or ublox.New(port), or gpsd.Dial(ctx, gpsd.DefaultAddr)
+defer src.Close()
+
+fix, err := gps.WaitFix(ctx, src)
+if err != nil {
+	return err
+}
+fmt.Printf("%.6f %.6f ±%.1f m at %s\n", fix.Lat, fix.Lon, fix.EPH, fix.Time)
+```
+
 ## Data model
 
 Units are degrees, meters, meters per second and UTC. Floating-point fields the source did not
@@ -33,6 +65,17 @@ Estimated errors (`EPX`, `EPY`, `EPH`, `EPV`) are at 95% confidence.
 
 Satellites are identified by constellation and number within it (`Satellite.System`,
 `Satellite.SVID`), using u-blox/gpsd numbering regardless of the source.
+
+| Field | Unit |
+| --- | --- |
+| `Lat`, `Lon`, `Track`, `MagVar` | degrees (north, east, true north; magnetic variation east) |
+| `AltMSL`, `AltHAE`, `GeoidSep` | meters |
+| `Speed`, `Climb` | meters per second |
+| `EPX`, `EPY`, `EPH`, `EPV` | meters, 95% confidence |
+| `HDOP`, `VDOP`, `PDOP` | unitless |
+| `Time` | UTC; `Received` is the local clock when the epoch completed |
+| `Satellite.Elevation`, `Azimuth` | degrees |
+| `Satellite.SNR` | dB-Hz |
 
 ## Events
 
@@ -235,7 +278,14 @@ copies each RTCM3 frame to the receiver and sends the receiver's position back a
 `record.WrapPort` and `record.WrapConn` record everything read from and written to a serial port or
 gpsd connection, with timestamps. `record.Open` replays a capture as a connection (`record.Player`,
 paced by `WithSpeed`), so the same receivers and clients run offline. Captures in `testdata/` are
-regression tests for the uConsole serial stream and its gpsd sessions.
+regression tests for the uConsole serial stream, its gpsd sessions, and the RAK2245's MAX-7Q.
+
+Captures record where they were made. Before committing or sharing one, relocate it:
+`go run ./cmd/relocate -w FILE.rec` (or `record.Relocate`) moves every NMEA, UBX and gpsd position
+so the first lands at 30°N 140°W, in the Pacific, and keeps the movement between fixes. The
+captures in `testdata/` are relocated. Satellite azimuths and elevations, geoid separation and
+magnetic variation are kept, so a capture still places the receiver within a region. Recorders
+store the start time in UTC.
 
 ## Tools
 
@@ -250,6 +300,34 @@ regression tests for the uConsole serial stream and its gpsd sessions.
   `info`, `get`, `set`, `preset lowpower|nmea`, `save`, `load`, `defaults`, `reset hot|warm|cold`
   and `baud`. Run it without arguments for details.
 - `go run ./cmd/gpsdcli -addr localhost:2947` shows position and satellites from gpsd.
+- `go run ./cmd/relocate -w FILE.rec` moves a capture's positions elsewhere before it is shared.
+
+## Known limits
+
+- gpsd in native u-blox mode can send SKY reports with DOPs and no satellite list, and two TPV and
+  SKY reports per epoch; `gpsd.Client` passes them through. Satellite views are validated over
+  serial NMEA and UBX.
+- Generation 7 u-blox receivers have no NAV-SAT, so `ublox.Receiver` builds their sky views from
+  NMEA GSV; NAV-SVINFO is not decoded.
+- The uConsole clone acknowledges NAV-PVT and NAV-SAT rates but never sends them, so it yields
+  NMEA fixes only; its NAV-SOL output is not converted.
+- Generation 9-10 configuration keys, MediaTek commands, NTRIP, HNR/ESF/RELPOSNED, and the gpsd
+  PPS/TOFF reports have unit tests against simulated devices but no hardware coverage.
+- `Fix.Received` is when the epoch's last message arrived, not the time of the fix; for timing use
+  `TimeEvent`s or NAV-TIMEGPS.
+
+## Development
+
+CI (`.github/workflows/ci.yml`) runs `go test -race ./...` on Linux, macOS and Windows (without
+`-race` on Windows), short fuzzing of the framer, `golangci-lint`, `goimports` and `go fix`
+checks, and `CGO_ENABLED=0` builds for Linux, macOS and Windows on amd64 and arm64, plus Linux
+armv7. The same checks locally:
+
+```
+go test -race ./...
+golangci-lint run ./...
+GOOS=windows CGO_ENABLED=0 go build ./...
+```
 
 ## License
 

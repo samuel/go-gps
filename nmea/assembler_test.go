@@ -15,7 +15,7 @@ func sentence(body string) string {
 
 func parse(t *testing.T, body string) gonmea.Sentence {
 	t.Helper()
-	p := gonmea.SentenceParser{CustomParsers: map[string]gonmea.ParserFunc{TypeGST: parseGST}}
+	p := NewParser()
 	s, err := p.Parse(sentence(body))
 	if err != nil {
 		t.Fatalf("parse %q: %v", body, err)
@@ -243,5 +243,30 @@ func TestSatelliteID(t *testing.T) {
 		if sys != tt.sys || svid != tt.svid {
 			t.Errorf("satelliteID(%s, %d) = %s %d, want %s %d", tt.talker, tt.prn, sys, svid, tt.sys, tt.svid)
 		}
+	}
+}
+
+// GST from a u-blox MAX-7Q, which leaves the error ellipse empty.
+func TestGSTGolden(t *testing.T) {
+	p := NewParser()
+	s, err := p.Parse("$GPGST,172532.00,20,,,,2.4,2.0,6.8*5F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := s.(GST)
+	if m.Time.Hour != 17 || m.Time.Second != 32 || m.RMS.Value != 20 || m.SemiMajor.Valid || m.SemiMinor.Valid ||
+		m.Orientation.Valid || m.LatDeviation.Value != 2.4 || m.LonDeviation.Value != 2.0 || m.AltDeviation.Value != 6.8 {
+		t.Errorf("GST = %+v", m)
+	}
+
+	a := newAssembler()
+	feed(t, a,
+		"GPRMC,172532.00,A,3012.3456,N,14023.4567,W,0.016,,121226,,,D",
+		"GPGGA,172532.00,3012.3456,N,14023.4567,W,2,10,1.10,65.7,M,-30.0,M,,0000",
+		"GPGST,172532.00,20,,,,2.4,2.0,6.8",
+	)
+	f := fixes(a.finish())
+	if len(f) != 1 || !near(f[0].EPY, 2.4*sigmaTo95) || !near(f[0].EPX, 2.0*sigmaTo95) || !near(f[0].EPV, 6.8*sigmaTo95) {
+		t.Errorf("fixes = %+v", f)
 	}
 }

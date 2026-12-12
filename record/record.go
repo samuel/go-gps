@@ -64,13 +64,15 @@ type Recorder struct {
 }
 
 // NewRecorder writes the capture header to w and returns a Recorder for the chunks. Meta.Start
-// is set to the current time if zero. Call Close when done.
+// is set to the current time if zero, and stored in UTC so a capture does not carry the local
+// time zone. Call Close when done.
 func NewRecorder(w io.Writer, meta Meta) (*Recorder, error) {
 	r := &Recorder{w: bufio.NewWriter(w), now: time.Now}
 	if meta.Start.IsZero() {
 		meta.Start = r.now()
 	}
 	r.last = meta.Start
+	meta.Start = meta.Start.UTC()
 	b, err := json.Marshal(meta)
 	if err != nil {
 		return nil, err
@@ -97,6 +99,22 @@ func (r *Recorder) Record(dir Direction, p []byte) error {
 	now := r.now()
 	delta := max(now.Sub(r.last), 0)
 	r.last = now
+	return r.write(dir, delta, p)
+}
+
+// WriteChunk appends a chunk with its recorded delay instead of the time since the last one, for
+// programs that rewrite captures.
+func (r *Recorder) WriteChunk(c Chunk) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	r.last = r.last.Add(c.Delay)
+	return r.write(c.Dir, max(c.Delay, 0), c.Data)
+}
+
+func (r *Recorder) write(dir Direction, delta time.Duration, p []byte) error {
 	hdr := make([]byte, 1, 1+2*binary.MaxVarintLen64)
 	hdr[0] = byte(dir)
 	hdr = binary.AppendUvarint(hdr, uint64(delta))

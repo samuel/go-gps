@@ -1,2 +1,7 @@
 .DS_Store
 .idea
+# Command binaries from go build ./cmd/... in the repository root
+/gpsdcli
+/gpsmon
+/relocate
+/ubxtool

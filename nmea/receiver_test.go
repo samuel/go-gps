@@ -1,15 +1,18 @@
 package nmea
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	gonmea "github.com/adrianmo/go-nmea"
 	"samuelks.com/gps"
+	"samuelks.com/gps/stream"
 )
 
 func lines(bodies ...string) string {
@@ -59,7 +62,7 @@ func TestReceiverEOF(t *testing.T) {
 		t.Errorf("Sky = %+v, %v", s, ok)
 	}
 	st := r.Stats()
-	if st.Sentences != 16 || st.ParseErrors != 1 || st.Dropped != 0 {
+	if st.Sentences != 16 || st.ParseErrors != 0 || st.Dropped != 0 || st.Stream.Garbage != uint64(len("garbage\r\n\r\n")) {
 		t.Errorf("Stats = %+v", st)
 	}
 }
@@ -139,5 +142,71 @@ func TestWaitFix(t *testing.T) {
 	}
 	if !f.HasPosition() {
 		t.Errorf("fix = %+v", f)
+	}
+}
+
+func TestReceiverMixedBinary(t *testing.T) {
+	ubx, err := stream.AppendUBX(nil, 0x01, 0x07, bytes.Repeat([]byte{'$', '\n'}, 46))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data []byte
+	for _, s := range ubloxEpoch("043256") {
+		data = append(data, sentence(s)+"\r\n"...)
+		data = append(data, ubx...)
+	}
+	r := New(io.NopCloser(bytes.NewReader(data)), WithRawEvents(), WithBuffer(64))
+	events, _ := drain(t, r)
+	if n := len(fixes(events)); n != 1 {
+		t.Errorf("got %d fixes, want 1", n)
+	}
+	var frames int
+	for _, e := range events {
+		if re, ok := e.(gps.RawEvent); ok {
+			if f, ok := re.Message.(stream.Frame); ok && f.Protocol == stream.UBX {
+				frames++
+			}
+		}
+	}
+	if frames != 8 {
+		t.Errorf("got %d UBX raw events, want 8", frames)
+	}
+	if st := r.Stats(); st.Sentences != 8 || st.Stream.UBX != 8 || st.Stream.Garbage != 0 {
+		t.Errorf("Stats = %+v", st)
+	}
+}
+
+type rwPipe struct {
+	*io.PipeReader
+	mu  sync.Mutex
+	out bytes.Buffer
+}
+
+func (p *rwPipe) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.out.Write(b)
+}
+
+func TestReceiverSend(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close() //nolint:errcheck // Pipe close never fails.
+	conn := &rwPipe{PipeReader: pr}
+	r := New(conn)
+	defer r.Close() //nolint:errcheck // Pipe close never fails.
+
+	if err := r.Send(t.Context(), "PMTK220,1000"); err != nil {
+		t.Fatal(err)
+	}
+	conn.mu.Lock()
+	got := conn.out.String()
+	conn.mu.Unlock()
+	if want := sentence("PMTK220,1000") + "\r\n"; got != want {
+		t.Errorf("wrote %q, want %q", got, want)
+	}
+
+	ro := New(io.NopCloser(strings.NewReader("")))
+	if err := ro.Send(t.Context(), "PMTK220,1000"); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("Send on read-only = %v, want ErrReadOnly", err)
 	}
 }

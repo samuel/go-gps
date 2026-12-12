@@ -3,18 +3,21 @@
 package nmea
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 
 	gonmea "github.com/adrianmo/go-nmea"
 	"samuelks.com/gps"
 	"samuelks.com/gps/internal/queue"
+	"samuelks.com/gps/stream"
 )
+
+// ErrReadOnly is returned by Send and WriteFrame when the connection cannot be written to.
+var ErrReadOnly = errors.New("nmea: connection is read-only")
 
 const defaultBuffer = 16
 
@@ -37,7 +40,8 @@ func WithBuffer(n int) Option {
 	return func(o *options) { o.buffer = max(n, 1) }
 }
 
-// WithRawEvents also delivers every parsed sentence as a gps.RawEvent holding a go-nmea Sentence.
+// WithRawEvents also delivers every parsed sentence as a gps.RawEvent holding a go-nmea Sentence,
+// and every UBX or RTCM3 frame on the same connection as a gps.RawEvent holding a stream.Frame.
 func WithRawEvents() Option {
 	return func(o *options) { o.rawEvents = true }
 }
@@ -45,13 +49,16 @@ func WithRawEvents() Option {
 // Stats are counters for a Receiver.
 type Stats struct {
 	Sentences   uint64 // sentences parsed
-	ParseErrors uint64 // lines that failed to parse
+	ParseErrors uint64 // sentences go-nmea could not parse, such as unsupported types
 	Dropped     uint64 // events dropped because the reader fell behind
+	// Stream counts frames and discarded bytes on the connection, including non-NMEA frames.
+	Stream stream.Stats
 }
 
 // Receiver reads NMEA sentences from a connection and implements gps.Source.
 type Receiver struct {
 	rc        io.ReadCloser
+	w         *stream.Writer // nil if rc is not an io.Writer
 	log       *slog.Logger
 	rawEvents bool
 	parser    gonmea.SentenceParser
@@ -66,11 +73,14 @@ type Receiver struct {
 	hasSky      bool
 	sentences   uint64
 	parseErrors uint64
+	streamStats stream.Stats
 }
 
 var _ gps.Source = (*Receiver)(nil)
 
 // New starts reading NMEA sentences from rc. The Receiver owns rc and closes it when reading stops.
+// If rc is also an io.Writer, such as a serial port, Send and WriteFrame can send commands while
+// reading continues. Binary frames (UBX, RTCM3) on the same connection are skipped cleanly.
 func New(rc io.ReadCloser, opts ...Option) *Receiver {
 	o := options{logger: slog.Default(), buffer: defaultBuffer}
 	for _, opt := range opts {
@@ -84,6 +94,9 @@ func New(rc io.ReadCloser, opts ...Option) *Receiver {
 			CustomParsers: map[string]gonmea.ParserFunc{TypeGST: parseGST},
 		},
 		q: queue.New[gps.Event](o.buffer),
+	}
+	if w, ok := rc.(io.Writer); ok {
+		r.w = stream.NewWriter(w)
 	}
 	go r.readLoop()
 	return r
@@ -116,7 +129,23 @@ func (r *Receiver) Stats() Stats {
 		Sentences:   r.sentences,
 		ParseErrors: r.parseErrors,
 		Dropped:     r.q.Dropped(),
+		Stream:      r.streamStats,
 	}
+}
+
+// Send writes an NMEA sentence built from body, the text between '$' and '*' (such as
+// "PMTK220,1000"). The checksum and line terminator are added.
+func (r *Receiver) Send(ctx context.Context, body string) error {
+	return r.WriteFrame(ctx, stream.AppendNMEA(nil, body))
+}
+
+// WriteFrame writes a complete frame, such as one built with stream.AppendUBX. Writes from
+// concurrent callers are not interleaved.
+func (r *Receiver) WriteFrame(ctx context.Context, frame []byte) error {
+	if r.w == nil {
+		return ErrReadOnly
+	}
+	return r.w.Write(ctx, frame)
 }
 
 // Close stops reading and closes the connection. Buffered events are discarded and Next returns
@@ -135,9 +164,12 @@ func (r *Receiver) closeConn() error {
 
 func (r *Receiver) readLoop() {
 	asm := newAssembler()
-	br := bufio.NewReader(r.rc)
+	fr := stream.NewReader(r.rc)
 	for {
-		line, err := br.ReadString('\n')
+		f, err := fr.Next()
+		r.mu.Lock()
+		r.streamStats = fr.Stats()
+		r.mu.Unlock()
 		if err != nil {
 			for _, ev := range asm.finish() {
 				r.push(ev)
@@ -148,10 +180,13 @@ func (r *Receiver) readLoop() {
 			}
 			return
 		}
-		line = strings.TrimSpace(line)
-		if line == "" {
+		if f.Protocol != stream.NMEA {
+			if r.rawEvents {
+				r.q.Push(gps.RawEvent{Message: f.Clone()})
+			}
 			continue
 		}
+		line := f.Sentence()
 		s, err := r.parser.Parse(line)
 		if err != nil {
 			r.mu.Lock()

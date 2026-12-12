@@ -14,7 +14,8 @@ go get samuelks.com/gps
 | `samuelks.com/gps` | Shared model: `Fix`, `SkyView`, `Satellite`, events, and the `Source` interface |
 | `samuelks.com/gps/nmea` | NMEA receiver over any `io.ReadCloser`, assembling sentences into fixes |
 | `samuelks.com/gps/gpsd` | gpsd JSON client |
-| `samuelks.com/gps/serial` | Open a serial port for a receiver |
+| `samuelks.com/gps/serial` | Open serial ports, list likely GNSS ports, detect the baud rate |
+| `samuelks.com/gps/stream` | Split a byte stream into NMEA, UBX and RTCM3 frames; encode frames |
 
 Both `nmea.Receiver` and `gpsd.Client` implement `gps.Source`, so code written against the
 interface works with either.
@@ -61,10 +62,33 @@ defer r.Close()
 fix, err := gps.WaitFix(ctx, r)
 ```
 
-The receiver groups each epoch's sentences (RMC, GGA, GNS, GLL, GSA, VTG, GST, ZDA) into one
+The receiver reads through `stream.Reader`, so UBX or RTCM3 binary data on the same port is
+skipped cleanly. It groups each epoch's sentences (RMC, GGA, GNS, GLL, GSA, VTG, GST, ZDA) into one
 `Fix` and multi-part GSV sentences into one `SkyView`. It learns which sentence ends the receiver's
 output cycle, so fixes are delivered as soon as an epoch is complete. `WithRawEvents` also delivers
-every parsed sentence.
+every parsed sentence and every binary frame (`stream.Frame`).
+
+If the connection is writable (a serial port is), `Send` writes a command sentence such as
+`r.Send(ctx, "PMTK220,1000")`, and `WriteFrame` writes any encoded frame, while reading continues.
+
+### Finding the port and baud rate
+
+```go
+ports, err := serial.Ports() // u-blox receivers first, then common USB-serial bridges
+...
+port, err := serial.Open(ports[0].Path)
+rate, err := serial.DetectBaud(ctx, port) // leaves the port at the detected rate
+```
+
+`DetectBaud` tries `serial.CommonBaudRates` and accepts the first rate that yields a frame with a
+valid checksum.
+
+## Frames
+
+`stream.Reader` returns checksum-verified frames from any `io.Reader`. Bytes that are not part of a
+valid frame are skipped one at a time and counted, so a corrupt frame never hides the next one.
+`stream.AppendNMEA`, `AppendUBX` and `AppendRTCM3` build frames, and `stream.Writer` sends whole
+frames from concurrent goroutines without interleaving.
 
 ## gpsd
 
@@ -85,7 +109,8 @@ reply.
 ## Tools
 
 - `go run ./cmd/gpsmon -serial /dev/ttyUSB0 -baud 9600` or `-gpsd localhost:2947` prints fixes
-  and satellite summaries; `-raw` also prints protocol messages.
+  and satellite summaries; `-raw` also prints protocol messages, `-baud 0` detects the rate, and
+  `-list` lists serial ports.
 - `go run ./cmd/gpsdcli -addr localhost:2947` shows position and satellites from gpsd.
 
 ## License

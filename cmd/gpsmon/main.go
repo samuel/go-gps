@@ -21,7 +21,8 @@ import (
 
 func main() {
 	flagSerial := flag.String("serial", "", "Path to a serial NMEA receiver, e.g. /dev/ttyUSB0")
-	flagBaud := flag.Int("baud", serial.DefaultBaudRate, "Serial baud rate")
+	flagBaud := flag.Int("baud", serial.DefaultBaudRate, "Serial baud rate, 0 to detect")
+	flagList := flag.Bool("list", false, "List serial ports and exit")
 	flagGPSD := flag.String("gpsd", "", "gpsd address, e.g. "+gpsd.DefaultAddr)
 	flagRaw := flag.Bool("raw", false, "Also print raw protocol messages")
 	flagDebug := flag.Bool("debug", false, "Enable debug logging")
@@ -29,6 +30,13 @@ func main() {
 
 	if *flagDebug {
 		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
+	if *flagList {
+		if err := listPorts(); err != nil {
+			slog.Error("Failed to list serial ports", slog.Any("error", err))
+			os.Exit(1)
+		}
+		return
 	}
 	if (*flagSerial == "") == (*flagGPSD == "") {
 		fmt.Fprintln(os.Stderr, "gpsmon: give exactly one of -serial or -gpsd")
@@ -85,9 +93,21 @@ func open(ctx context.Context, serialPath string, baud int, gpsdAddr string, raw
 		defer cancel()
 		return gpsd.Dial(dialCtx, gpsdAddr, opts...)
 	}
-	port, err := serial.Open(serialPath, serial.WithBaud(baud))
+	openBaud := baud
+	if baud == 0 {
+		openBaud = serial.DefaultBaudRate
+	}
+	port, err := serial.Open(serialPath, serial.WithBaud(openBaud))
 	if err != nil {
 		return nil, err
+	}
+	if baud == 0 {
+		rate, err := serial.DetectBaud(ctx, port)
+		if err != nil {
+			_ = port.Close() // The detection error is more useful.
+			return nil, err
+		}
+		slog.Info("Detected baud rate", slog.Int("baud", rate))
 	}
 	var opts []nmea.Option
 	if raw {
@@ -134,4 +154,22 @@ func printSky(s gps.SkyView) {
 		}
 	}
 	fmt.Println()
+}
+
+func listPorts() error {
+	ports, err := serial.Ports()
+	if err != nil {
+		return err
+	}
+	for _, p := range ports {
+		desc := p.Description
+		if p.Device != "" {
+			desc = p.Device + " (" + p.Kind.String() + ")"
+			if p.Description != "" {
+				desc += ": " + p.Description
+			}
+		}
+		fmt.Printf("%-32s %s\n", p.Path, desc)
+	}
+	return nil
 }

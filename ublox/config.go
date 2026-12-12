@@ -322,7 +322,9 @@ var keyNMEAVersions = map[byte]uint64{
 }
 
 // SetNMEAVersion sets the NMEA protocol version, one of the ubx NMEAVersion constants. Legacy
-// receivers are polled first so the rest of their NMEA settings are kept.
+// receivers are polled first so the rest of their NMEA settings are kept, and polled again after:
+// some acknowledge a version they lack and fall back to another (a u-blox 7 takes 4.0 as 2.1),
+// which returns ErrUnsupported.
 func (r *Receiver) SetNMEAVersion(ctx context.Context, version byte) error {
 	v, ok := keyNMEAVersions[version]
 	if !ok {
@@ -337,7 +339,16 @@ func (r *Receiver) SetNMEAVersion(ctx context.Context, version byte) error {
 	}
 	cfg := m.(*ubx.CfgNmea)
 	cfg.NMEAVersion = version
-	return r.Send(ctx, cfg)
+	if err := r.Send(ctx, cfg); err != nil {
+		return err
+	}
+	if m, err = r.Poll(ctx, &ubx.CfgNmea{}); err != nil {
+		return err
+	}
+	if got := m.(*ubx.CfgNmea).NMEAVersion; got != version {
+		return fmt.Errorf("%w: NMEA version %#02x, receiver kept %#02x", ErrUnsupported, version, got)
+	}
+	return nil
 }
 
 // SetTextLevels sets which INF levels the receiver sends as NMEA TXT sentences, as ubx.InfMask

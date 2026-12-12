@@ -167,25 +167,37 @@ up a battery-powered tracker (saved).
 
 The `ubx` package also covers dead reckoning (HNR-PVT, HNR-ATT, CFG-HNR, ESF-INS, ESF-STATUS,
 ESF-MEAS), RTK moving base (NAV-RELPOSNED in both forms) and timing (TIM-TP). `ublox.Receiver`
-turns a TIM-TP on the UTC time base into a `TimeEvent` announcing the next pulse, and `WriteFrame`
+turns a TIM-TP into a `TimeEvent` announcing the next pulse (on GPS time it needs the leap
+seconds from NAV-TIMEGPS), `WithUBXEvents(&ubx.NavTimeGPS{})` delivers chosen UBX messages
+alongside fixes without the NMEA sentences `WithRawEvents` adds, and `WriteFrame`
 passes RTCM3 corrections to the receiver.
 
 ### Hardware tests
 
 Run these on each rig after changing `ublox` or `ubx`; build with
-`GOOS=linux GOARCH=arm64 CGO_ENABLED=0` for the uConsole, which also checks the no-cgo build.
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0` for the uConsole and `GOOS=linux GOARCH=arm GOARM=7
+CGO_ENABLED=0` for the RAK gateway, which also checks the no-cgo build.
 
-- **u-blox 7** (USB, `/dev/cu.usbmodem*`, protocol 14): `ubxtool info` reports generation 7;
+- **u-blox 7** (RAK2245 Pi HAT on `ssh pi@rak-gateway`, MAX-7Q on `/dev/ttyAMA0`, 9600 8N1,
+  protocol 14; also a USB u-blox 7 on `/dev/cu.usbmodem*`): `ubxtool info` reports generation 7;
   `ubxtool dump` lists port settings and CFG-MSG rates; `gpsmon -ublox` shows fixes from NMEA,
-  then from NAV-PVT after `ubxtool set msg NAV-PVT 1`; `ubxtool baud 115200` and back.
+  then from NAV-PVT after `ubxtool set msg NAV-PVT 1`; `ubxtool baud 115200` and back. The
+  RAK2245 is the timing reference of a LoRa gateway: a packet forwarder leaves NAV-TIMEGPS on
+  UART1, and with NAV-DOP enabled the module sends it after NAV-PVT. CFG-NAV5, CFG-NMEA,
+  CFG-RATE, CFG-ITFM, CFG-RXM, CFG-INF and CFG-GNSS round-trip; GPS with GLONASS is NAKed (one
+  or the other on this generation), and NMEA 4.0 is ACKed but kept as 2.1, which
+  `SetNMEAVersion` reports. PUBX,00/03/04 polls and PUBX,40 work. TIM-TP is on GPS time. Opening
+  the Pi UART during the NMEA burst can misread bytes until the line idles, which can cost a poll
+  answer; `Poll` asks again once. Restore with `ubxtool load` then
+  `ubxtool set msg NAV-TIMEGPS 1`.
 - **uConsole GPS** (`ssh uconsole`, `/dev/ttyS0`, 9600 8N1, u-blox-protocol multi-GNSS clone):
   `ubxtool info` reports an unknown generation (MON-VER NAKed); `dump` shows the observed output
-  while polls fail (CFG-PRT NAKed, CFG-MSG polls ACKed without an answer). After gpsd its output is
+  while polls fail (CFG-MSG polls ACKed without an answer). After gpsd its output is
   UBX NAV-SOL/POSECEF/VELECEF/TIMEGPS/DOP plus TXT; `ubxtool preset nmea` restores GGA, GSA, GSV,
   RMC and VTG and `gpsmon -ublox` then shows fixes and sky views through the NMEA fallback.
   CFG-MSG and CFG-RATE sets are accepted (NAV-PVT and NAV-SAT are acknowledged but never sent);
-  CFG-PRT, CFG-NAV5, CFG-GNSS, CFG-ITFM, CFG-RXM, CFG-NMEA and CFG-INF are NAKed, so `ubxtool baud`
-  reports the rejection and the link stays at 9600. NAKs arrive at the next navigation epoch,
+  CFG-NAV5, CFG-GNSS, CFG-ITFM, CFG-RXM, CFG-NMEA and CFG-INF are NAKed. CFG-PRT and `ubxtool
+  baud` were tested only with a wrong CFG-PRT message ID and need a retest. NAKs arrive at the next navigation epoch,
   up to a second late. `ubxtool reset hot` restarts the engine.
 
 ## gpsd

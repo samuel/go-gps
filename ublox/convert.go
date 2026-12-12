@@ -11,7 +11,14 @@ import (
 // navState turns UBX navigation messages into events and tracks whether they arrive, so NMEA
 // fixes and views are used only while they do not.
 type navState struct {
-	dop      *ubx.NavDop // last NAV-DOP, applied to the NAV-PVT of the same epoch
+	dop *ubx.NavDop // last NAV-DOP, applied to the NAV-PVT of the same epoch
+	// Receivers send an epoch's messages in configuration order, so NAV-DOP may follow NAV-PVT.
+	// Once it is seen to, each NAV-PVT fix is held until its NAV-DOP or a later epoch arrives.
+	dopAfter bool
+	held     *gps.Fix
+	heldITOW uint32
+	leapS    int8 // GPS-UTC from NAV-TIMEGPS, valid when hasLeap
+	hasLeap  bool
 	pvtITOW  uint32
 	pvtTime  time.Time // UTC time of the last NAV-PVT, for the NAV-SAT of the same epoch
 	lastPVT  time.Time
@@ -21,45 +28,101 @@ type navState struct {
 }
 
 func (n *navState) add(m ubx.Message, now time.Time) []gps.Event {
+	var events []gps.Event
+	if n.held != nil {
+		if itow, ok := navITOW(m); ok && itow != n.heldITOW {
+			// The epoch ended without its NAV-DOP.
+			events = append(events, gps.FixEvent{Fix: *n.held})
+			n.held, n.dopAfter = nil, false
+		}
+	}
 	switch m := m.(type) {
 	case *ubx.NavDop:
 		n.dop = m
+		switch {
+		case n.held != nil && n.heldITOW == m.ITOW:
+			applyDOP(n.held, m)
+			events = append(events, gps.FixEvent{Fix: *n.held})
+			n.held = nil
+		case !n.lastPVT.IsZero() && n.pvtITOW == m.ITOW:
+			n.dopAfter = true
+		}
 	case *ubx.NavPvt:
 		n.pvtEvery, n.lastPVT = interval(n.lastPVT, now), now
-		var dop *ubx.NavDop
-		if n.dop != nil && n.dop.ITOW == m.ITOW {
-			dop = n.dop
-		}
-		f := pvtFix(m, dop, now)
+		f := pvtFix(m, nil, now)
 		n.pvtITOW, n.pvtTime = m.ITOW, f.Time
-		return []gps.Event{gps.FixEvent{Fix: f}}
+		if n.dop != nil && n.dop.ITOW == m.ITOW {
+			applyDOP(&f, n.dop)
+		} else if n.dopAfter {
+			n.held, n.heldITOW = &f, m.ITOW
+			break
+		}
+		events = append(events, gps.FixEvent{Fix: f})
 	case *ubx.NavSat:
 		n.satEvery, n.lastSat = interval(n.lastSat, now), now
 		var t time.Time
 		if !n.lastPVT.IsZero() && n.pvtITOW == m.ITOW {
 			t = n.pvtTime
 		}
-		return []gps.Event{gps.SkyEvent{Sky: satSky(m, t)}}
+		events = append(events, gps.SkyEvent{Sky: satSky(m, t)})
+	case *ubx.NavTimeGPS:
+		if m.Valid&ubx.TimeGPSValidLeapS != 0 {
+			n.leapS, n.hasLeap = m.LeapS, true
+		}
 	case *ubx.TimTp:
-		if mark, ok := pulseMark(m); ok {
-			return []gps.Event{gps.TimeEvent{Mark: mark}}
+		if mark, ok := n.pulseMark(m); ok {
+			events = append(events, gps.TimeEvent{Mark: mark})
 		}
 	}
-	return nil
+	return events
 }
 
-// gpsEpoch is the start of GPS week 0. TIM-TP weeks on the UTC time base count from it too.
-var gpsEpoch = time.Date(1980, 1, 6, 0, 0, 0, 0, time.UTC)
+// finish returns the held fix when the stream ends.
+func (n *navState) finish() []gps.Event {
+	if n.held == nil {
+		return nil
+	}
+	f := *n.held
+	n.held = nil
+	return []gps.Event{gps.FixEvent{Fix: f}}
+}
 
-// pulseMark converts a TIM-TP on the UTC time base; a GNSS time base would need the leap
-// seconds, so it stays a raw message.
-func pulseMark(m *ubx.TimTp) (gps.TimeMark, bool) {
-	if m.Flags&ubx.TimTpTimeBaseUTC == 0 || m.Flags&ubx.TimTpUTCAvailable == 0 {
+// navITOW returns the epoch of a NAV message that carries one.
+func navITOW(m ubx.Message) (uint32, bool) {
+	switch m := m.(type) {
+	case *ubx.NavPvt:
+		return m.ITOW, true
+	case *ubx.NavDop:
+		return m.ITOW, true
+	case *ubx.NavSat:
+		return m.ITOW, true
+	case *ubx.NavStatus:
+		return m.ITOW, true
+	case *ubx.NavTimeUTC:
+		return m.ITOW, true
+	case *ubx.NavTimeGPS:
+		return m.ITOW, true
+	}
+	return 0, false
+}
+
+// pulseMark converts a TIM-TP. Its week and time of week count from the GPS epoch on either
+// time base; GPS time needs the leap seconds from NAV-TIMEGPS. Other GNSS time references are
+// left as raw messages.
+func (n *navState) pulseMark(m *ubx.TimTp) (gps.TimeMark, bool) {
+	t := ubx.GPSEpoch.Add(time.Duration(m.Week)*7*24*time.Hour + time.Duration(m.TowMS)*time.Millisecond +
+		time.Duration(uint64(m.TowSubMS)*uint64(time.Millisecond)>>32))
+	switch {
+	case m.Flags&ubx.TimTpTimeBaseUTC != 0:
+		if m.Flags&ubx.TimTpUTCAvailable == 0 {
+			return gps.TimeMark{}, false
+		}
+	case m.RefInfo&0x0F == 0 && n.hasLeap: // GPS
+		t = t.Add(-time.Duration(n.leapS) * time.Second)
+	default:
 		return gps.TimeMark{}, false
 	}
-	sub := time.Duration(uint64(m.TowSubMS) * uint64(time.Millisecond) >> 32)
-	rt := gpsEpoch.Add(time.Duration(m.Week)*7*24*time.Hour + time.Duration(m.TowMS)*time.Millisecond + sub)
-	mark := gps.TimeMark{Kind: gps.TimePulse, Real: rt}
+	mark := gps.TimeMark{Kind: gps.TimePulse, Real: t}
 	if m.Flags&ubx.TimTpQErrInvalid == 0 {
 		mark.QErr = time.Duration(m.QErr) * time.Nanosecond / 1000 // picoseconds
 	}
@@ -142,10 +205,14 @@ func pvtFix(m *ubx.NavPvt, dop *ubx.NavDop, now time.Time) gps.Fix {
 	}
 	f.PDOP = float64(m.PDOP) * 0.01
 	if dop != nil {
-		f.HDOP = float64(dop.HDOP) * 0.01
-		f.VDOP = float64(dop.VDOP) * 0.01
+		applyDOP(&f, dop)
 	}
 	return f
+}
+
+func applyDOP(f *gps.Fix, dop *ubx.NavDop) {
+	f.HDOP = float64(dop.HDOP) * 0.01
+	f.VDOP = float64(dop.VDOP) * 0.01
 }
 
 // satSky converts a NAV-SAT. u-blox svId numbering is the model's numbering.

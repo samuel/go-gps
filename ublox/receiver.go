@@ -52,6 +52,7 @@ type options struct {
 	logger    *slog.Logger
 	buffer    int
 	rawEvents bool
+	ubxEvents map[[2]byte]bool // nil: none; empty: all
 	timeout   time.Duration
 	port      int
 }
@@ -71,6 +72,18 @@ func WithBuffer(n int) Option {
 // stream.Frame for RTCM3.
 func WithRawEvents() Option {
 	return func(o *options) { o.rawEvents = true }
+}
+
+// WithUBXEvents delivers UBX messages, and no NMEA or other frames, as gps.RawEvents: those of
+// the types given, such as &ubx.NavTimeGPS{}, or every one when none are given. It is a narrower
+// WithRawEvents for programs that use a few UBX messages alongside fixes.
+func WithUBXEvents(types ...ubx.Message) Option {
+	return func(o *options) {
+		o.ubxEvents = make(map[[2]byte]bool, len(types))
+		for _, m := range types {
+			o.ubxEvents[[2]byte{m.Class(), m.ID()}] = true
+		}
+	}
 }
 
 // WithTimeout sets how long a request waits for the receiver's answer. The default is 1 second.
@@ -103,6 +116,7 @@ type Receiver struct {
 	w         *stream.Writer
 	log       *slog.Logger
 	rawEvents bool
+	ubxEvents map[[2]byte]bool
 	timeout   time.Duration
 	port      int
 	q         *queue.Queue[gps.Event]
@@ -138,6 +152,7 @@ func New(conn io.ReadWriteCloser, opts ...Option) *Receiver {
 		w:         stream.NewWriter(conn),
 		log:       o.logger,
 		rawEvents: o.rawEvents,
+		ubxEvents: o.ubxEvents,
 		timeout:   o.timeout,
 		port:      o.port,
 		q:         queue.New[gps.Event](o.buffer),
@@ -223,10 +238,19 @@ func (r *Receiver) Send(ctx context.Context, msg ubx.Message) error {
 // Poll asks the receiver for the current value of msg's type and returns its answer, decoded.
 // msg supplies the selector the protocol needs: the message key of a CfgMsg, the port of a CfgPrt,
 // the protocol of a CfgInf; other fields are ignored. Poll returns ErrNAK if the receiver rejects
-// the poll, ErrNoResponse if it acknowledges it without answering, and ErrTimeout if nothing
-// arrives.
+// the poll, ErrNoResponse if it acknowledges it twice without answering, and ErrTimeout if
+// nothing arrives.
+//
+// An acknowledged poll is asked once more before ErrNoResponse: a UART opened in the middle of
+// the receiver's output can misread the answer's first bytes until the line goes idle, while the
+// ACK behind it arrives intact.
 func (r *Receiver) Poll(ctx context.Context, msg ubx.Message) (ubx.Message, error) {
-	return r.request(ctx, ubx.Poll(msg), pollMatch(msg))
+	m, err := r.request(ctx, ubx.Poll(msg), pollMatch(msg))
+	if errors.Is(err, ErrNoResponse) {
+		r.log.Debug("Poll acknowledged without an answer; asking again", slog.String("message", ubx.MessageName(msg.Class(), msg.ID())))
+		m, err = r.request(ctx, ubx.Poll(msg), pollMatch(msg))
+	}
+	return m, err
 }
 
 // pollMatch returns whether a message answers a poll for msg.
@@ -368,6 +392,9 @@ func (r *Receiver) readLoop() {
 		r.streamStats = fr.Stats()
 		r.mu.Unlock()
 		if err != nil {
+			for _, ev := range nav.finish() {
+				r.push(ev)
+			}
 			for _, ev := range asm.Finish() {
 				r.pushNMEA(&nav, ev, time.Now())
 			}
@@ -400,7 +427,7 @@ func (r *Receiver) readLoop() {
 			r.stats.UBX++
 			r.mu.Unlock()
 			r.dispatch(m)
-			if r.rawEvents {
+			if r.rawEvents || r.ubxEvents != nil && (len(r.ubxEvents) == 0 || r.ubxEvents[[2]byte{cls, id}]) {
 				r.q.Push(gps.RawEvent{Message: m})
 			}
 			for _, ev := range nav.add(m, now) {

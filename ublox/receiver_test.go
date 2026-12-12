@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,6 +204,22 @@ func TestPollAckWithoutResponse(t *testing.T) {
 	}
 }
 
+func TestPollRetriesLostAnswer(t *testing.T) {
+	// The first answer is lost on the line; its ACK arrives.
+	var polls atomic.Int32
+	_, host := newDevice(t, func(m ubx.Message) []ubx.Message {
+		if polls.Add(1) == 1 {
+			return []ubx.Message{ack(m)}
+		}
+		return []ubx.Message{&ubx.CfgRate{MeasRate: 1000, NavRate: 1, TimeRef: 1}, ack(m)}
+	})
+	r := newReceiver(t, host)
+	m, err := r.Poll(ctxT(t), &ubx.CfgRate{})
+	if err != nil || m.(*ubx.CfgRate).MeasRate != 1000 || polls.Load() != 2 {
+		t.Errorf("Poll = %+v, %v after %d polls", m, err, polls.Load())
+	}
+}
+
 func TestRequestAfterClose(t *testing.T) {
 	_, host := newDevice(t, func(ubx.Message) []ubx.Message { return nil })
 	r := newReceiver(t, host, WithTimeout(10*time.Second))
@@ -273,12 +290,16 @@ func TestParseMonVer(t *testing.T) {
 }
 
 // legacyDevice acknowledges every CFG set and answers the polls a generation 8 receiver answers.
+// CFG-NMEA polls return the last CFG-NMEA set.
 func legacyDevice(m ubx.Message) []ubx.Message {
 	switch m.Class() {
 	case ubx.ClassMON:
 		return []ubx.Message{monVer8}
 	case ubx.ClassCFG:
 		if !isPoll(m) {
+			if n, ok := m.(*ubx.CfgNmea); ok {
+				legacyNMEA.Store(n)
+			}
 			return []ubx.Message{ack(m)}
 		}
 		switch m.ID() {
@@ -291,14 +312,21 @@ func legacyDevice(m ubx.Message) []ubx.Message {
 				{GNSSID: ubx.GNSSIDGLONASS, ResTrkCh: 8, MaxTrkCh: 14, Flags: ubx.GnssSigL1},
 			}}, ack(m)}
 		case ubx.MsgCfgNmea:
-			return []ubx.Message{&ubx.CfgNmea{Form: 20, NMEAVersion: ubx.NMEAVersion40, NumSV: 12}, ack(m)}
+			n := legacyNMEA.Load()
+			if n == nil {
+				n = &ubx.CfgNmea{Form: 20, NMEAVersion: ubx.NMEAVersion40, NumSV: 12}
+			}
+			return []ubx.Message{n, ack(m)}
 		}
 		return []ubx.Message{nak(m)}
 	}
 	return nil
 }
 
+var legacyNMEA atomic.Pointer[ubx.CfgNmea]
+
 func TestLegacyConfig(t *testing.T) {
+	legacyNMEA.Store(nil)
 	d, host := newDevice(t, legacyDevice)
 	r := newReceiver(t, host)
 	ctx := ctxT(t)
@@ -344,6 +372,27 @@ func TestLegacyConfig(t *testing.T) {
 	// CFG-ITFM poll is rejected, so the defaults are used.
 	if m := sets[ubx.MsgCfgItfm].(*ubx.CfgItfm); m.Config != ubx.ItfmDefaultConfig|ubx.ItfmEnable {
 		t.Errorf("CFG-ITFM = %+v", m)
+	}
+}
+
+func TestNMEAVersionFallback(t *testing.T) {
+	// A u-blox 7 acknowledges NMEA 4.0 and keeps 2.1.
+	_, host := newDevice(t, func(m ubx.Message) []ubx.Message {
+		if n, ok := m.(*ubx.CfgNmea); ok && !isPoll(m) && n.NMEAVersion == ubx.NMEAVersion40 {
+			c := *n
+			c.NMEAVersion = ubx.NMEAVersion21
+			legacyNMEA.Store(&c)
+			return []ubx.Message{ack(m)}
+		}
+		return legacyDevice(m)
+	})
+	legacyNMEA.Store(&ubx.CfgNmea{Form: 12, NMEAVersion: ubx.NMEAVersion23})
+	r := newReceiver(t, host)
+	if err := r.SetNMEAVersion(ctxT(t), ubx.NMEAVersion40); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("SetNMEAVersion(4.0) = %v, want ErrUnsupported", err)
+	}
+	if err := r.SetNMEAVersion(ctxT(t), ubx.NMEAVersion21); err != nil {
+		t.Errorf("SetNMEAVersion(2.1) = %v", err)
 	}
 }
 

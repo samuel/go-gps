@@ -97,3 +97,49 @@ func TestRequest(t *testing.T) {
 		t.Errorf("Request on a read-only connection = %v", err)
 	}
 }
+
+// Answers to PUBX polls from a u-blox MAX-7Q (RAK2245).
+func TestPUBXGolden(t *testing.T) {
+	p := NewParser()
+	s, err := p.Parse("$PUBX,00,171339.00,3012.34560,N,14023.45670,W,27.174,D3,3.0,4.9,0.052,306.08,-0.043,,0.79,1.22,0.74,11,0,0*5A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos := s.(PUBXPosition)
+	if pos.AltRef != 27.174 || pos.NavStat != "D3" || pos.HAcc != 3.0 || pos.VAcc != 4.9 || pos.SOG != 0.052 ||
+		pos.COG != 306.08 || pos.VVel != -0.043 || !math.IsNaN(pos.AgeC) || pos.HDOP != 0.79 || pos.VDOP != 1.22 ||
+		pos.TDOP != 0.74 || pos.NumSV != 11 || math.Abs(pos.Latitude-30.205760) > 1e-6 {
+		t.Errorf("PUBX,00 = %+v", pos)
+	}
+
+	s, err = p.Parse("$PUBX,03,16,3,U,172,09,36,064,4,U,110,50,19,000,5,-,332,-2,,000,6,e,255,-1,,000,7,U,297,60,34,064,8,U,122,23,23,000,9,U,039,82,27,001,11,-,284,01,,000,14,U,211,10,26,000,16,U,046,28,38,064,21,U,314,22,27,019,27,U,083,22,30,064,30,U,272,30,27,064,131,-,171,46,,000,133,U,191,46,35,019,135,-,184,46,28,000*2B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sats := s.(PUBXSatellites).Satellites
+	if len(sats) != 16 {
+		t.Fatalf("%d satellites", len(sats))
+	}
+	if s := sats[0]; s.SVID != 3 || s.Status != "U" || s.Azimuth != 172 || s.Elev != 9 || s.CNO != 36 || s.Lock != 64 {
+		t.Errorf("satellite 0 = %+v", s)
+	}
+	if s := sats[2]; s.Elev != -2 || s.Status != "-" {
+		t.Errorf("satellite 2 = %+v", s)
+	}
+	if s := sats[3]; s.Status != "e" || s.SVID != 6 {
+		t.Errorf("satellite 3 = %+v", s)
+	}
+	if s := sats[15]; s.SVID != 135 || s.CNO != 28 {
+		t.Errorf("satellite 15 = %+v", s)
+	}
+
+	s, err = p.Parse("$PUBX,04,171342.00,121226,580422.00,2448,18,-384130,-436.078,21*15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tm := s.(PUBXTime)
+	if tm.TOW != 580422 || tm.Week != 2448 || tm.LeapSeconds != 18 || tm.LeapDefault || tm.ClockBias != -384130 ||
+		tm.ClockDrift != -436.078 || tm.Granularity != 21 || tm.Time.Hour != 17 || tm.Date.YY != 26 {
+		t.Errorf("PUBX,04 = %+v", tm)
+	}
+}

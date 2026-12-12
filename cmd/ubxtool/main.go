@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	gonmea "github.com/adrianmo/go-nmea"
@@ -87,7 +88,7 @@ var portNames = map[string]int{
 }
 
 func run(path string, baud, port int, timeout time.Duration, args []string) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	openBaud := baud
@@ -201,7 +202,8 @@ func info(ctx context.Context, r *ublox.Receiver) error {
 // rateMessages are the messages dump reports rates for.
 var rateMessages = []string{
 	"NMEA-GGA", "NMEA-GLL", "NMEA-GSA", "NMEA-GSV", "NMEA-RMC", "NMEA-VTG", "NMEA-GST", "NMEA-ZDA",
-	"NMEA-TXT", "NAV-PVT", "NAV-SAT", "NAV-STATUS", "NAV-DOP", "NAV-TIMEUTC", "NAV-POSLLH", "NAV-SOL",
+	"NMEA-TXT", "NAV-PVT", "NAV-SAT", "NAV-STATUS", "NAV-DOP", "NAV-TIMEUTC", "NAV-TIMEGPS", "NAV-POSLLH",
+	"NAV-SOL", "TIM-TP",
 }
 
 // tally counts the messages the receiver sends.
@@ -277,7 +279,8 @@ func dump(ctx context.Context, r *ublox.Receiver, port int, seen *tally) error {
 			fmt.Printf("  %-12s %v\n", name, err)
 			continue
 		}
-		fmt.Printf("  %-12s % d\n", name, m.(*ubx.CfgMsg).Rates)
+		rates := m.(*ubx.CfgMsg).Rates
+		fmt.Printf("  %-12s % d\n", name, rates[:min(len(rates), ubx.PortSPI+1)])
 	}
 	return nil
 }

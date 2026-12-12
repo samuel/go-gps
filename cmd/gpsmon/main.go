@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	gonmea "github.com/adrianmo/go-nmea"
@@ -81,7 +82,7 @@ func main() {
 }
 
 func run(c config) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var rec *record.Recorder
@@ -156,8 +157,11 @@ func run(c config) error {
 			printSky(e.Sky)
 		case gps.TimeEvent:
 			m := e.Mark
-			fmt.Printf("TIME %-6s real=%s clock=%s qErr=%v\n", m.Kind, m.Real.Format(time.RFC3339Nano),
-				m.Clock.Format(time.RFC3339Nano), m.QErr)
+			fmt.Printf("TIME %-6s real=%s", m.Kind, m.Real.Format(time.RFC3339Nano))
+			if !m.Clock.IsZero() {
+				fmt.Printf(" clock=%s", m.Clock.Format(time.RFC3339Nano))
+			}
+			fmt.Printf(" qErr=%v\n", m.QErr)
 		case gps.RawEvent:
 			if s, ok := e.Message.(gonmea.Sentence); ok {
 				fmt.Print(sentenceToString(s))

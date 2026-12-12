@@ -41,6 +41,7 @@ var (
 	_ Message = (*NavPvt)(nil)
 	_ Message = (*NavSat)(nil)
 	_ Message = (*NavStatus)(nil)
+	_ Message = (*NavTimeGPS)(nil)
 	_ Message = (*NavTimeUTC)(nil)
 	_ Message = (*CfgCfg)(nil)
 	_ Message = (*CfgGnss)(nil)
@@ -162,6 +163,8 @@ func message(cls, id byte) Message {
 			return &NavSat{}
 		case MsgNavStatus:
 			return &NavStatus{}
+		case MsgNavTimeGPS:
+			return &NavTimeGPS{}
 		case MsgNavTimeUTC:
 			return &NavTimeUTC{}
 		case MsgNavRelPosNED:
@@ -237,9 +240,9 @@ const (
 	MsgAckAck byte = 0x01
 	MsgAckNak byte = 0x00
 
+	MsgCfgPrt    byte = 0x00
 	MsgCfgMsg    byte = 0x01
 	MsgCfgInf    byte = 0x02
-	MsgCfgPrt    byte = 0x03
 	MsgCfgRst    byte = 0x04
 	MsgCfgRate   byte = 0x08
 	MsgCfgCfg    byte = 0x09

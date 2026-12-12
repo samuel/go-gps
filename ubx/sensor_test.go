@@ -2,7 +2,9 @@ package ubx
 
 import (
 	"bytes"
+	"encoding/hex"
 	"testing"
+	"time"
 )
 
 func TestNavRelPosNEDForms(t *testing.T) {
@@ -118,5 +120,47 @@ func TestSensorDecode(t *testing.T) {
 		if MessageName(msg.Class(), msg.ID()) == "" {
 			t.Errorf("%T has no name", msg)
 		}
+	}
+}
+
+// Frames from real receivers and reference implementations.
+func TestGoldenWireFrames(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		msg  Message
+		want string
+	}{
+		// u-blox protocol description example: poll UART1 settings.
+		{"CFG-PRT poll", Poll(&CfgPrt{PortID: PortUART1}), "b5620600010001" + "0822"},
+		// libloragw lgw_gps_enable: NAV-TIMEGPS on UART1 and UART2.
+		{"CFG-MSG NAV-TIMEGPS", &CfgMsg{MsgClass: ClassNAV, MsgID: MsgNavTimeGPS, Rates: []uint8{0, 1, 1, 0, 0, 0}}, "b56206010800012000010100000032" + "94"},
+	} {
+		if got := hex.EncodeToString(mustAppend(t, tc.msg)); got != tc.want {
+			t.Errorf("%s = %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGoldenNavTimeGPS(t *testing.T) {
+	// RAK2245 (u-blox MAX-7Q), 2026-12-12 17:07:54 UTC.
+	m, ok := frameToMessage(t, hexFrame(t, "b5620120100060809322547d0300900912070800000054b3")).(*NavTimeGPS)
+	if !ok {
+		t.Fatal("not a NavTimeGPS")
+	}
+	want := NavTimeGPS{ITOW: 580092000, FTOW: 228692, Week: 2448, LeapS: 18, Valid: 7, TAcc: 8}
+	if *m != want {
+		t.Errorf("NavTimeGPS = %+v, want %+v", *m, want)
+	}
+	utc, ok := m.UTC()
+	if wantUTC := time.Date(2026, 12, 12, 17, 7, 54, 228692, time.UTC); !ok || !utc.Equal(wantUTC) {
+		t.Errorf("UTC = %v, %v, want %v", utc, ok, wantUTC)
+	}
+	if d := m.GPSTime().Sub(utc); d != 18*time.Second {
+		t.Errorf("GPS - UTC = %v", d)
+	}
+	roundTrip(t, m)
+	m.Valid &^= TimeGPSValidLeapS
+	if _, ok := m.UTC(); ok {
+		t.Error("UTC valid without leap seconds")
 	}
 }

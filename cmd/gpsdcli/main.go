@@ -1,12 +1,18 @@
+// Command gpsdcli shows the current position and satellites reported by gpsd.
 package main
 
 import (
+	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
+	"os/signal"
 	"strings"
 	"time"
 
+	"samuelks.com/gps"
 	"samuelks.com/gps/gpsd"
 )
 
@@ -14,24 +20,41 @@ func main() {
 	addr := flag.String("addr", gpsd.DefaultAddr, "gpsd address")
 	flag.Parse()
 
-	c, err := gpsd.Dial(*addr)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "connect: %v\n", err)
-		os.Exit(1)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	if err := run(ctx, *addr); err != nil {
+		fmt.Fprintf(os.Stderr, "\n%v\n", err)
+		os.Exit(1) //nolint:gocritic // stop only matters while running.
 	}
-	//nolint:errcheck
+}
+
+func run(ctx context.Context, addr string) error {
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	c, err := gpsd.Dial(dialCtx, addr)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	//nolint:errcheck // Exiting; nothing useful to do with a close error.
 	defer c.Close()
 
-	var tpv *gpsd.TPV
-	var sky *gpsd.Sky
+	var fix *gps.Fix
+	var sky *gps.SkyView
 	first := true
-
-	for msg := range c.Chan() {
-		switch m := msg.(type) {
-		case *gpsd.TPV:
-			tpv = m
-		case *gpsd.Sky:
-			sky = m
+	for {
+		ev, err := c.Next(ctx)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("disconnected: %w", err)
+		}
+		switch e := ev.(type) {
+		case gps.FixEvent:
+			fix = &e.Fix
+		case gps.SkyEvent:
+			sky = &e.Sky
 		default:
 			continue
 		}
@@ -40,73 +63,52 @@ func main() {
 			first = false
 		}
 		fmt.Print("\033[H") // move cursor to top-left
-		render(*addr, tpv, sky)
+		render(addr, fix, sky)
 	}
-
-	if err := c.Err(); err != nil {
-		fmt.Printf("\nDisconnected: %v\n", err)
-		return
-	}
-	fmt.Println("\nDisconnected.")
 }
 
-func render(addr string, tpv *gpsd.TPV, sky *gpsd.Sky) {
+func render(addr string, fix *gps.Fix, sky *gps.SkyView) {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "gpsd  %s\n\n", addr)
 
 	fmt.Fprintf(&b, "%-12s", "Position")
-	if tpv != nil {
-		fmt.Fprintf(&b, "  mode: %s", modeName(tpv.Mode))
-		if tpv.Time != nil {
-			fmt.Fprintf(&b, "   time: %s", tpv.Time.UTC().Format(time.RFC3339))
+	if fix != nil {
+		fmt.Fprintf(&b, "  mode: %-8s status: %-9s", fix.Mode, fix.Status)
+		if !fix.Time.IsZero() {
+			fmt.Fprintf(&b, "   time: %s", fix.Time.Format(time.RFC3339))
 		}
 	}
 	fmt.Fprintln(&b)
 
-	if tpv != nil {
-		printOptF(&b, "  latitude ", tpv.Lat, "°")
-		printOptF(&b, "  longitude", tpv.Lon, "°")
-		printOptF(&b, "  alt (MSL)", tpv.AltMSL, " m")
-		printOptF(&b, "  speed    ", tpv.Speed, " m/s")
-		printOptF(&b, "  track    ", tpv.Track, "°")
-		printOptF(&b, "  climb    ", tpv.Climb, " m/s")
+	if fix != nil {
+		printOptF(&b, "  latitude ", fix.Lat, "°")
+		printOptF(&b, "  longitude", fix.Lon, "°")
+		printOptF(&b, "  alt (MSL)", fix.AltMSL, " m")
+		printOptF(&b, "  speed    ", fix.Speed, " m/s")
+		printOptF(&b, "  track    ", fix.Track, "°")
+		printOptF(&b, "  climb    ", fix.Climb, " m/s")
+		printOptF(&b, "  eph      ", fix.EPH, " m")
+		printOptF(&b, "  hdop     ", fix.HDOP, "")
+		printOptF(&b, "  vdop     ", fix.VDOP, "")
+		printOptF(&b, "  pdop     ", fix.PDOP, "")
 	}
 
 	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "%-12s", "Satellites")
 	if sky != nil {
-		if sky.USat != nil {
-			fmt.Fprintf(&b, "  used: %d", *sky.USat)
-		}
-		if sky.NSat != nil {
-			fmt.Fprintf(&b, "  visible: %d", *sky.NSat)
-		}
-		printOptF(&b, "\n  hdop    ", sky.HDop, "")
-		printOptF(&b, "  vdop    ", sky.VDop, "")
-		printOptF(&b, "  pdop    ", sky.PDop, "")
+		fmt.Fprintf(&b, "  used: %d  visible: %d", sky.NumUsed(), len(sky.Satellites))
 	}
 	fmt.Fprintln(&b)
 
+	// Clear to the end of the screen so shorter renders don't leave old lines behind.
+	b.WriteString("\033[J")
 	fmt.Print(b.String())
 }
 
-func modeName(mode int) string {
-	switch mode {
-	case 1:
-		return "no fix"
-	case 2:
-		return "2D"
-	case 3:
-		return "3D"
-	default:
-		return "unknown"
-	}
-}
-
-func printOptF(b *strings.Builder, label string, v *float64, unit string) {
-	if v == nil {
+func printOptF(b *strings.Builder, label string, v float64, unit string) {
+	if math.IsNaN(v) {
 		return
 	}
-	fmt.Fprintf(b, "%s  %10.4f%s\n", label, *v, unit)
+	fmt.Fprintf(b, "%s  %10.4f%s\n", label, v, unit)
 }

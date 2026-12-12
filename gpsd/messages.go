@@ -1,64 +1,68 @@
 package gpsd
 
-import "time"
+import (
+	"time"
+
+	"samuelks.com/gps"
+)
 
 type TPV struct {
-	Class       string     `json:"class"`
-	Device      string     `json:"device"`
-	Mode        int        `json:"mode"`
-	Status      *int       `json:"status"`
-	Time        *time.Time `json:"time"`
-	LeapSeconds *int       `json:"leapseconds"`
-	Lat         *float64   `json:"lat"`
-	Lon         *float64   `json:"lon"`
-	AltHAE      *float64   `json:"altHAE"`
-	AltMSL      *float64   `json:"altMSL"`
-	Alt         *float64   `json:"alt"`
-	Speed       *float64   `json:"speed"`
-	Climb       *float64   `json:"climb"`
-	Track       *float64   `json:"track"`
-	MagTrack    *float64   `json:"magtrack"`
-	MagVar      *float64   `json:"magvar"`
-	VelN        *float64   `json:"velN"`
-	VelE        *float64   `json:"velE"`
-	VelD        *float64   `json:"velD"`
-	ECEFx       *float64   `json:"ecefx"`
-	ECEFy       *float64   `json:"ecefy"`
-	ECEFz       *float64   `json:"ecefz"`
-	ECEFvx      *float64   `json:"ecefvx"`
-	ECEFvy      *float64   `json:"ecefvy"`
-	ECEFvz      *float64   `json:"ecefvz"`
-	ECEFpAcc    *float64   `json:"ecefpAcc"`
-	ECEFvAcc    *float64   `json:"ecefvAcc"`
-	EPT         *float64   `json:"ept"`
-	EPX         *float64   `json:"epx"`
-	EPY         *float64   `json:"epy"`
-	EPV         *float64   `json:"epv"`
-	EPH         *float64   `json:"eph"`
-	EPS         *float64   `json:"eps"`
-	EPC         *float64   `json:"epc"`
-	EPD         *float64   `json:"epd"`
-	Sep         *float64   `json:"sep"`
-	GeoidSep    *float64   `json:"geoidSep"`
-	Datum       *string    `json:"datum"`
-	Depth       *float64   `json:"depth"`
-	DGPSAge     *float64   `json:"dgpsAge"`
-	DGPSSta     *int       `json:"dgpsSta"`
-	Jam         *int       `json:"jam"`
-	Temp        *float64   `json:"temp"`
-	ClockBias   *float64   `json:"clockbias"`
-	ClockDrift  *float64   `json:"clockdrift"`
-	Ant         *int       `json:"ant"`
-	AntPwr      *int       `json:"antPwr"`
-	WAngleM     *float64   `json:"wanglem"`
-	WAngleR     *float64   `json:"wangler"`
-	WAngleT     *float64   `json:"wanglet"`
-	WSpeedR     *float64   `json:"wspeedr"`
-	WSpeedT     *float64   `json:"wspeedt"`
-	WTemp       *float64   `json:"wtemp"`
-	RelN        *float64   `json:"relN"`
-	RelE        *float64   `json:"relE"`
-	RelD        *float64   `json:"relD"`
+	Class       string         `json:"class"`
+	Device      string         `json:"device"`
+	Mode        gps.FixMode    `json:"mode"`
+	Status      *gps.FixStatus `json:"status"`
+	Time        *time.Time     `json:"time"`
+	LeapSeconds *int           `json:"leapseconds"`
+	Lat         *float64       `json:"lat"`
+	Lon         *float64       `json:"lon"`
+	AltHAE      *float64       `json:"altHAE"`
+	AltMSL      *float64       `json:"altMSL"`
+	Alt         *float64       `json:"alt"`
+	Speed       *float64       `json:"speed"`
+	Climb       *float64       `json:"climb"`
+	Track       *float64       `json:"track"`
+	MagTrack    *float64       `json:"magtrack"`
+	MagVar      *float64       `json:"magvar"`
+	VelN        *float64       `json:"velN"`
+	VelE        *float64       `json:"velE"`
+	VelD        *float64       `json:"velD"`
+	ECEFx       *float64       `json:"ecefx"`
+	ECEFy       *float64       `json:"ecefy"`
+	ECEFz       *float64       `json:"ecefz"`
+	ECEFvx      *float64       `json:"ecefvx"`
+	ECEFvy      *float64       `json:"ecefvy"`
+	ECEFvz      *float64       `json:"ecefvz"`
+	ECEFpAcc    *float64       `json:"ecefpAcc"`
+	ECEFvAcc    *float64       `json:"ecefvAcc"`
+	EPT         *float64       `json:"ept"`
+	EPX         *float64       `json:"epx"`
+	EPY         *float64       `json:"epy"`
+	EPV         *float64       `json:"epv"`
+	EPH         *float64       `json:"eph"`
+	EPS         *float64       `json:"eps"`
+	EPC         *float64       `json:"epc"`
+	EPD         *float64       `json:"epd"`
+	Sep         *float64       `json:"sep"`
+	GeoidSep    *float64       `json:"geoidSep"`
+	Datum       *string        `json:"datum"`
+	Depth       *float64       `json:"depth"`
+	DGPSAge     *float64       `json:"dgpsAge"`
+	DGPSSta     *int           `json:"dgpsSta"`
+	Jam         *int           `json:"jam"`
+	Temp        *float64       `json:"temp"`
+	ClockBias   *float64       `json:"clockbias"`
+	ClockDrift  *float64       `json:"clockdrift"`
+	Ant         *int           `json:"ant"`
+	AntPwr      *int           `json:"antPwr"`
+	WAngleM     *float64       `json:"wanglem"`
+	WAngleR     *float64       `json:"wangler"`
+	WAngleT     *float64       `json:"wanglet"`
+	WSpeedR     *float64       `json:"wspeedr"`
+	WSpeedT     *float64       `json:"wspeedt"`
+	WTemp       *float64       `json:"wtemp"`
+	RelN        *float64       `json:"relN"`
+	RelE        *float64       `json:"relE"`
+	RelD        *float64       `json:"relD"`
 }
 
 type Satellite struct {
@@ -185,7 +189,8 @@ type Version struct {
 	Remote     string `json:"remote"`
 }
 
-type Device struct {
+// DeviceInfo is a DEVICE report.
+type DeviceInfo struct {
 	Class     string     `json:"class"`
 	Path      string     `json:"path"`
 	Activated *time.Time `json:"activated"`
@@ -204,9 +209,9 @@ type Device struct {
 }
 
 type Devices struct {
-	Class   string   `json:"class"`
-	Devices []Device `json:"devices"`
-	Remote  string   `json:"remote"`
+	Class   string       `json:"class"`
+	Devices []DeviceInfo `json:"devices"`
+	Remote  string       `json:"remote"`
 }
 
 type Watch struct {
@@ -222,9 +227,14 @@ type Watch struct {
 	Remote  string `json:"remote"`
 }
 
-type GPSDError struct {
+// ErrorReport is an ERROR report, sent in response to a bad command.
+type ErrorReport struct {
 	Class   string `json:"class"`
 	Message string `json:"message"`
+}
+
+func (e *ErrorReport) Error() string {
+	return "gpsd: " + e.Message
 }
 
 type Poll struct {

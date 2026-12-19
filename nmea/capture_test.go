@@ -16,7 +16,7 @@ func TestCaptureUConsoleSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := New(p)
+	r := New(p, WithBuffer(4096)) // Playback outpaces the test.
 	events, err := drain(t, r)
 	if !errors.Is(err, io.EOF) {
 		t.Fatalf("Next err = %v, want EOF", err)
@@ -37,7 +37,7 @@ func TestCaptureUConsoleSerial(t *testing.T) {
 	if systems[gps.GPS] == 0 || systems[gps.GLONASS] == 0 {
 		t.Errorf("satellites by system = %v, want GPS and GLONASS", systems)
 	}
-	if st := r.Stats(); st.Stream.UBX == 0 || st.Stream.ChecksumErrors != 0 {
+	if st := r.Stats(); st.Stream.UBX == 0 || st.Stream.ChecksumErrors != 0 || st.Dropped != 0 {
 		t.Errorf("Stats = %+v", st)
 	}
 }

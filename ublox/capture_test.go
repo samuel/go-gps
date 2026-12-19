@@ -10,6 +10,9 @@ import (
 	"samuelks.com/gps/ubx"
 )
 
+// captureBuffer holds every event of a capture, which plays back faster than tests read it.
+const captureBuffer = 4096
+
 // The uConsole module sends NAV-SOL, NAV-POSECEF, NAV-VELECEF, NAV-TIMEGPS, and NAV-DOP but no
 // NAV-PVT or NAV-SAT, so fixes and sky views come from its NMEA output.
 func TestCaptureUConsoleSerial(t *testing.T) {
@@ -17,7 +20,7 @@ func TestCaptureUConsoleSerial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newReceiver(t, p, WithRawEvents())
+	r := newReceiver(t, p, WithBuffer(captureBuffer), WithRawEvents())
 	var fixes, skies int
 	names := map[string]int{}
 	for _, ev := range drain(t, r) {
@@ -46,7 +49,7 @@ func TestCaptureUConsoleSerial(t *testing.T) {
 	if names["NAV-PVT"] != 0 || names["NAV-SAT"] != 0 {
 		t.Errorf("unexpected NAV-PVT or NAV-SAT: %v", names)
 	}
-	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 {
+	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 || st.Dropped != 0 {
 		t.Errorf("Stats = %+v", st)
 	}
 }
@@ -58,7 +61,7 @@ func TestCaptureRAK2245NMEA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newReceiver(t, p, WithUBXEvents(&ubx.NavTimeGPS{}))
+	r := newReceiver(t, p, WithBuffer(captureBuffer), WithUBXEvents(&ubx.NavTimeGPS{}))
 	var fixes, syncs int
 	var last gps.Fix
 	for _, ev := range drain(t, r) {
@@ -88,7 +91,7 @@ func TestCaptureRAK2245NMEA(t *testing.T) {
 	if fixes < 15 || syncs < 14 {
 		t.Errorf("got %d fixes and %d syncs", fixes, syncs)
 	}
-	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 {
+	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 || st.Dropped != 0 {
 		t.Errorf("Stats = %+v", st)
 	}
 }
@@ -100,7 +103,7 @@ func TestCaptureRAK2245UBX(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := newReceiver(t, p)
+	r := newReceiver(t, p, WithBuffer(captureBuffer))
 	var fixes, withDOP, pulses int
 	var last gps.Fix
 	for _, ev := range drain(t, r) {
@@ -132,7 +135,7 @@ func TestCaptureRAK2245UBX(t *testing.T) {
 	if fixes < 10 || withDOP < fixes-1 || pulses < 10 {
 		t.Errorf("got %d fixes, %d with HDOP, %d pulses", fixes, withDOP, pulses)
 	}
-	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 {
+	if st := r.Stats(); st.DecodeErrors != 0 || st.Stream.ChecksumErrors != 0 || st.Dropped != 0 {
 		t.Errorf("Stats = %+v", st)
 	}
 }

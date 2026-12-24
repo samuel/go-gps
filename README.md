@@ -1,7 +1,8 @@
 # gps
 
-Go library for GPS receivers, either directly over a serial port (NMEA 0183) or through
-[gpsd](https://gpsd.io). Pure Go, no cgo; builds for Linux, macOS and Windows.
+Go library for GNSS receivers: NMEA 0183 and u-blox UBX over a serial port, or through
+[gpsd](https://gpsd.io). Includes receiver configuration, NTRIP/RTCM3 corrections, and session
+record and replay. Pure Go, no cgo; builds for Linux, macOS and Windows on amd64 and ARM.
 
 ```
 go get samuelks.com/gps

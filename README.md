@@ -1,5 +1,8 @@
 # gps
 
+[![Go Reference](https://pkg.go.dev/badge/samuelks.com/gps.svg)](https://pkg.go.dev/samuelks.com/gps)
+[![CI](https://github.com/samuel/go-gps/actions/workflows/ci.yml/badge.svg)](https://github.com/samuel/go-gps/actions/workflows/ci.yml)
+
 Go library for GNSS receivers: NMEA 0183 and u-blox UBX over a serial port, or through
 [gpsd](https://gpsd.io). Includes receiver configuration, NTRIP/RTCM3 corrections, and session
 record and replay. Pure Go, no cgo; builds for Linux, macOS and Windows on amd64 and ARM.
